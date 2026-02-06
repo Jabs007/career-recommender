@@ -2,6 +2,7 @@
 import pandas as pd
 import json
 import configparser
+import os, re
 from .interest_classifier import InterestClassifier
 
 class CareerRecommender:
@@ -12,131 +13,299 @@ class CareerRecommender:
     def __init__(self, config_file="config.ini"):
         config = configparser.ConfigParser()
         config.read(config_file)
-        paths = config['paths']
+        try:
+            paths = config['paths']
+        except Exception as e:
+            print(f"Warning: Could not read 'paths' section from config: {e}")
+            paths = {}
 
         self.classifier = InterestClassifier()
+        self.data_health = {}
 
         # Load demand metrics
-        self.demand_df = pd.read_csv(paths['demand_csv'])
-        self.demand_df.set_index('Department', inplace=True)
-        self.max_demand = self.demand_df['job_count'].max()
+        try:
+            self.demand_df = pd.read_csv(paths.get('demand_csv', ''))
+            if 'Department' in self.demand_df.columns:
+                self.demand_df.set_index('Department', inplace=True)
+            self.max_demand = self.demand_df['job_count'].max() if 'job_count' in self.demand_df.columns and not self.demand_df.empty else 0
+            self.data_health['demand_ok'] = True
+        except Exception as e:
+            print(f"Warning: Could not load demand metrics: {e}")
+            self.demand_df = pd.DataFrame(columns=['Department', 'job_count']).set_index('Department')
+            self.max_demand = 0
+            self.data_health['demand_ok'] = False
 
         # Load skill map
-        with open(paths['skill_map_json'], 'r') as f:
-            self.skill_map = json.load(f)
+        try:
+            with open(paths.get('skill_map_json', ''), 'r') as f:
+                self.skill_map = json.load(f)
+            self.data_health['skillmap_ok'] = True
+        except Exception as e:
+            print(f"Warning: Could not load skill map: {e}")
+            self.skill_map = {}
+            self.data_health['skillmap_ok'] = False
 
         # Load scraped jobs
         try:
-            self.jobs_df = pd.read_csv(paths['jobs_csv'])
+            self.jobs_df = pd.read_csv(paths.get('jobs_csv', ''))
+            # Normalize job categories to internal department taxonomy
+            job_category_mapping = {
+                # IT
+                'IT': 'Information Technology', 'I.T.': 'Information Technology', 'Information Tech': 'Information Technology',
+                # Business family
+                'Sales & Marketing': 'Marketing & Sales', 'Sales/Marketing': 'Marketing & Sales', 'Marketing': 'Marketing & Sales', 'Sales': 'Marketing & Sales',
+                'Accounting/Finance': 'Finance & Accounting', 'Finance': 'Finance & Accounting', 'Accounting': 'Finance & Accounting',
+                'Admin & Support': 'Administration & Support', 'Administration': 'Administration & Support',
+                'Business Development': 'Business', 'Operations': 'Business', 'Customer Service': 'Business',
+                'Real Estate': 'Real Estate & Property', 'Property': 'Real Estate & Property',
+                # Education
+                'Education/Teaching': 'Education', 'Teaching': 'Education', 'Education': 'Education', 'Teacher': 'Education', 'Lecturer': 'Education',
+                # Data / Analytics
+                'Data/Analytics': 'Data Science & Analytics', 'Data Science': 'Data Science & Analytics', 'Analytics': 'Data Science & Analytics',
+                # Project Management
+                'Project/Program Management': 'Project Management', 'Programme Management': 'Project Management',
+                # Agriculture & Environment
+                'Agriculture': 'Agriculture & Environmental', 'Environment': 'Agriculture & Environmental', 'Environmental': 'Agriculture & Environmental', 'Horticulture': 'Agriculture & Environmental', 'Livestock': 'Agriculture & Environmental',
+                # Law
+                'Legal': 'Law', 'Legal & Compliance': 'Law', 'Law': 'Law',
+                # Healthcare
+                'Healthcare': 'Healthcare & Medical', 'Medical': 'Healthcare & Medical', 'Nursing': 'Healthcare & Medical', 'Pharmacy': 'Healthcare & Medical', 'Dentistry': 'Healthcare & Medical', 'Veterinary': 'Healthcare & Medical',
+                # HR
+                'Human Resource': 'Human Resources', 'Human Resources': 'Human Resources', 'HR': 'Human Resources',
+                # Renewable Energy & Environment
+                'Renewable Energy': 'Renewable Energy & Environment', 'Environment & Conservation': 'Renewable Energy & Environment'
+            }
+            # Merge external admin-defined mappings if present
+            try:
+                project_root = os.path.dirname(os.path.dirname(__file__))
+                cat_map_path = os.path.join(project_root, 'data', 'category_mappings.json')
+                if os.path.exists(cat_map_path):
+                    with open(cat_map_path, 'r', encoding='utf-8') as f:
+                        ext_map = json.load(f)
+                        if isinstance(ext_map, dict):
+                            job_category_mapping.update(ext_map)
+            except Exception as e:
+                print(f"Warning: Could not load external category mappings: {e}")
+
+            if 'Department' in self.jobs_df.columns:
+                self.jobs_df['DeptNorm'] = self.jobs_df['Department'].map(job_category_mapping).fillna(self.jobs_df['Department'])
+            else:
+                # Fallback if source uses Category instead of Department
+                if 'Category' in self.jobs_df.columns:
+                    self.jobs_df['Department'] = self.jobs_df['Category']
+                    self.jobs_df['DeptNorm'] = self.jobs_df['Category'].map(job_category_mapping).fillna(self.jobs_df['Category'])
+                else:
+                    # Ensure columns exist to avoid downstream errors
+                    self.jobs_df['Department'] = ''
+                    self.jobs_df['DeptNorm'] = ''
+
+            # Heuristic inference from job title/category if DeptNorm is missing/empty
+            if 'DeptNorm' in self.jobs_df.columns:
+                def _infer_dept(row):
+                    dn = str(row.get('DeptNorm', '') or '').strip()
+                    if dn:
+                        return dn
+                    source = ' '.join([
+                        str(row.get('Department', '')),
+                        str(row.get('Category', '')),
+                        str(row.get('Job Title', ''))
+                    ]).lower()
+                    patterns = [
+                        (r'nurs|pharm|dent|clinic|medical|health|vet', 'Healthcare & Medical'),
+                        (r'human resource|\bhr\b|recruit|talent', 'Human Resources'),
+                        (r'teacher|lectur|education|tsc|school', 'Education'),
+                        (r'sales|marketing|brand|seo|sem|growth', 'Marketing & Sales'),
+                        (r'agri|farm|horti|soil|crop|livestock', 'Agriculture & Environmental'),
+                        (r'environ|ecolog|conserv|renewable|solar|wind|energy', 'Renewable Energy & Environment'),
+                        (r'data|analytics?|machine learning|\bml\b|\bai\b|business intelligence|\bbi\b', 'Data Science & Analytics'),
+                        (r'project manager|program manager|\bpmo\b|project', 'Project Management'),
+                        (r'law|legal|advocate|attorney|compliance', 'Law'),
+                        (r'account|finance|auditor|\bcpa\b|bookkeep|treasury', 'Finance & Accounting'),
+                        (r'software|developer|engineer|\bit\b|systems|network|cyber|cloud|devops', 'Information Technology'),
+                    ]
+                    for pat, dep in patterns:
+                        try:
+                            if re.search(pat, source):
+                                return dep
+                        except Exception:
+                            continue
+                    return dn
+                try:
+                    self.jobs_df['DeptNorm'] = self.jobs_df.apply(_infer_dept, axis=1)
+                except Exception:
+                    pass
+            self.data_health['jobs_ok'] = True
         except Exception as e:
             print(f"Warning: Could not load jobs CSV: {e}")
-            self.jobs_df = pd.DataFrame(columns=['Job Title', 'Company', 'Department'])
+            self.jobs_df = pd.DataFrame(columns=['Job Title', 'Company', 'Department', 'DeptNorm'])
+            self.data_health['jobs_ok'] = False
 
         # Load KUCCPS University Mapping
         try:
-            kuccps_df = pd.read_csv(paths['kuccps_csv'])
+            kuccps_df = pd.read_csv(paths.get('kuccps_csv', ''))
             # Remove duplicates and group
             self.university_map = kuccps_df.groupby('Programme_Name')['Institution_Name'].apply(lambda x: list(set(x))).to_dict()
+            self.data_health['kuccps_map_ok'] = True
         except Exception as e:
             print(f"Warning: Could not load KUCCPS CSV: {e}")
             self.university_map = {}
+            self.data_health['kuccps_map_ok'] = False
 
         # Load KUCCPS Academic Requirements
         try:
-            with open(paths['requirements_json'], 'r') as f:
+            with open(paths.get('requirements_json', ''), 'r') as f:
                 self.kuccps_requirements = json.load(f)
+            self.data_health['kuccps_requirements_ok'] = True
         except Exception as e:
             print(f"Warning: Could not load KUCCPS requirements: {e}")
             self.kuccps_requirements = {}
+            self.data_health['kuccps_requirements_ok'] = False
 
     def check_eligibility(self, program_name: str, student_results: dict):
         """
-        Validate student eligibility for a specific program.
+        Validate student eligibility for a specific program with detailed feedback.
         """
         # Find requirement (Exact or fuzzy match)
         req = None
+        best_match_key = None
+        
+        # Clean program name for matching
+        clean_prog = program_name.replace('\n', ' ').strip().lower()
+        
         for key in self.kuccps_requirements:
-            if key.lower() in program_name.lower() or program_name.lower() in key.lower():
+            clean_key = key.replace('\n', ' ').strip().lower()
+            if clean_key == clean_prog:
                 req = self.kuccps_requirements[key]
+                best_match_key = key
                 break
         
         if not req:
-            return "UNKNOWN", "No requirement data available for this program."
+            # Fallback to partially fuzzy
+            for key in self.kuccps_requirements:
+                clean_key = key.replace('\n', ' ').strip().lower()
+                if clean_key in clean_prog or clean_prog in clean_key:
+                    req = self.kuccps_requirements[key]
+                    best_match_key = key
+                    break
+        
+        if not req:
+            return "UNKNOWN", "No detailed requirement data available for this program.", []
 
         status = "ELIGIBLE"
-        reasons = []
+        details = [] # List of dicts: {subject, required, actual, status}
 
         # 1. Mean Grade Check
         student_mean = student_results.get("mean_grade", "E")
-        if self.GRADE_POINTS.get(student_mean, 0) < self.GRADE_POINTS.get(req['min_mean_grade'], 0):
-            status = "NOT ELIGIBLE"
-            reasons.append(f"Mean Grade {student_mean} is below required {req['min_mean_grade']}")
+        req_mean = req.get('min_mean_grade', 'C+')
+        
+        mean_status = "MEETS"
+        diff = self.GRADE_POINTS.get(student_mean, 0) - self.GRADE_POINTS.get(req_mean, 0)
+        if diff < 0:
+            mean_status = "MISSING"
+            if diff == -1:
+                status = "ASPIRATIONAL"
+            else:
+                status = "NOT ELIGIBLE"
+        
+        details.append({
+            "criterion": "Mean Grade",
+            "required": req_mean,
+            "actual": student_mean,
+            "status": mean_status
+        })
 
         # 2. Subject Check
         for sub, min_g in req.get('required_subjects', {}).items():
             s_grade = "E"
+            actual_sub_name = sub
             
             # Handle Logical OR subjects (e.g., English_or_Kiswahili)
             if "_or_" in sub:
                 options = sub.split("_or_")
-                s_grade = "E"
-                max_pts = 0
+                max_pts = -1
+                best_opt = options[0]
                 for opt in options:
-                    current_g = student_results.get("subjects", {}).get(opt, "E")
+                    current_g = student_results.get("subjects", {}).get(opt, "N/A")
+                    if current_g == "N/A": current_g = "E"
                     current_pts = self.GRADE_POINTS.get(current_g, 0)
                     if current_pts > max_pts:
                         max_pts = current_pts
                         s_grade = current_g
+                        best_opt = opt
+                actual_sub_name = sub.replace("_or_", " or ")
             
-            # Handle Generic "Teaching Subjects" (Heuristic: Top 2 non-core)
+            # Handle Generic "Teaching Subjects"
             elif "Teaching_Subject" in sub:
                 all_subject_pts = sorted([self.GRADE_POINTS.get(g, 0) for g in student_results.get("subjects", {}).values()], reverse=True)
-                # We assume teaching subjects are found among student's top electives
                 idx = 0 if "1" in sub else 1
                 if len(all_subject_pts) > idx:
-                    # Map back to grade string
                     pts = all_subject_pts[idx]
                     s_grade = [g for g, p in self.GRADE_POINTS.items() if p == pts][0]
+                actual_sub_name = "Teaching Subject"
             else:
-                s_grade = student_results.get("subjects", {}).get(sub, "E")
+                s_grade = student_results.get("subjects", {}).get(sub, "N/A")
+                if s_grade == "N/A": s_grade = "E"
 
+            sub_status = "MEETS"
             if self.GRADE_POINTS.get(s_grade, 0) < self.GRADE_POINTS.get(min_g, 0):
+                sub_status = "MISSING"
                 # Aspirational if only missing by 1 grade point in subjects
                 if status == "ELIGIBLE" and self.GRADE_POINTS.get(s_grade, 0) == self.GRADE_POINTS.get(min_g, 0) - 1:
                     status = "ASPIRATIONAL"
-                    reasons.append(f"Subject {sub.replace('_', ' ')} grade {s_grade} is slightly below {min_g}")
-                else:
+                elif status != "ASPIRATIONAL" or self.GRADE_POINTS.get(s_grade, 0) < self.GRADE_POINTS.get(min_g, 0) - 1:
                     status = "NOT ELIGIBLE"
-                    reasons.append(f"Subject {sub.replace('_', ' ')} grade {s_grade} does not meet {min_g}")
 
+            details.append({
+                "criterion": actual_sub_name,
+                "required": min_g,
+                "actual": s_grade,
+                "status": sub_status
+            })
+
+        # Summary reason
+        missing = [d['criterion'] for d in details if d['status'] == "MISSING"]
         if status == "ELIGIBLE":
-            reasons.append(f"Meets all criteria for {req.get('level', 'Degree')}")
+            reason = f"Meets all criteria for {req.get('level', 'Degree')}"
+        elif status == "ASPIRATIONAL":
+            reason = f"Slightly below requirement for: {', '.join(missing)}"
+        else:
+            reason = f"Does not meet requirements for: {', '.join(missing)}"
         
-        # Add the specific note from the JSON if it exists
         if req.get('note'):
-            reasons.append(f"Note: {req['note']}")
+            reason += f" (Note: {req['note']})"
 
-        return status, " | ".join(reasons)
+        return status, reason, details
 
     def get_top_jobs(self, department: str, top_n: int = 3):
         """
         Get sample jobs for a department.
         """
-        # Handle IT naming conventions
-        lookup_dept = "Information Technology" if department == "IT" else department
+        # Normalize target department similarly to jobs normalization
+        lookup_dept = department
+        if department == 'IT':
+            lookup_dept = 'Information Technology'
         
-        # Filter jobs
+        # Filter jobs using normalized column if available
         try:
-            filtered_jobs = self.jobs_df[self.jobs_df['Department'] == lookup_dept]
-            if filtered_jobs.empty and department == "Information Technology":
-                 filtered_jobs = self.jobs_df[self.jobs_df['Department'] == "IT"]
+            if 'DeptNorm' in self.jobs_df.columns:
+                filtered_jobs = self.jobs_df[self.jobs_df['DeptNorm'] == lookup_dept]
+                if filtered_jobs.empty and department == 'Information Technology':
+                    filtered_jobs = self.jobs_df[self.jobs_df['DeptNorm'] == 'IT']
+            else:
+                filtered_jobs = self.jobs_df[self.jobs_df['Department'] == lookup_dept]
+                if filtered_jobs.empty and department == 'Information Technology':
+                    filtered_jobs = self.jobs_df[self.jobs_df['Department'] == 'IT']
             
-            # Select relevant columns including description
-            cols = ['Job Title', 'Company', 'Description']
+            # Select relevant columns including description (safely)
+            base_cols = ['Job Title', 'Company']
+            optional_cols = []
+            if 'Description' in self.jobs_df.columns:
+                optional_cols.append('Description')
             if 'Skillmentequired' in self.jobs_df.columns:
-                cols.append('Skillmentequired')
+                optional_cols.append('Skillmentequired')
+            cols = [c for c in base_cols + optional_cols if c in filtered_jobs.columns]
             
-            return filtered_jobs[cols].head(top_n).to_dict('records')
+            return filtered_jobs[cols].head(top_n).to_dict('records') if cols else []
         except Exception:
             return []
 
@@ -179,7 +348,30 @@ class CareerRecommender:
         
         # Reverse mapping for demand metrics if names differ
         demand_mapping = {
-            "Law": "Legal & Compliance"
+            # Law
+            "Law": "Legal & Compliance",
+            # Business and related
+            "Marketing & Sales": "Sales & Marketing",
+            "Finance & Accounting": "Accounting/Finance",
+            "Administration & Support": "Admin & Support",
+            "Real Estate & Property": "Real Estate",
+            # IT is often already aligned; keep as-is
+            # Education
+            "Education": "Education/Teaching",
+            # Data / Analytics
+            "Data Science & Analytics": "Data/Analytics",
+            # Project Management
+            "Project Management": "Project/Program Management",
+            # Agriculture & Environmental
+            "Agriculture & Environmental": "Agriculture",
+            # Healthcare & Medical
+            "Healthcare & Medical": "Healthcare & Medical",
+            # Human Resources
+            "Human Resources": "Human Resources",
+            # Renewable Energy & Environment
+            "Renewable Energy & Environment": "Renewable Energy & Environment",
+            # Social Sciences & Community
+            "Social Sciences & Community": "Social Sciences & Community"
         }
 
         # Calculate variance to detect Mixed/Uncertain interests
@@ -260,41 +452,71 @@ class CareerRecommender:
                 market_advice = "🔍 **Niche Field**: Opportunities may be specialized or emerging."
                 market_outlook = "Competitive/Specialized. Roles may require higher specialization or are emerging in the local market."
 
-            # PHASE 4: ELIGIBILITY PROCESSING (Integrated for Tone-Aware Rationale)
+            # PHASE 4: ELIGIBILITY PROCESSING (Enhanced for Clarity)
             dept_status = "UNKNOWN"
             eligibility_map = {}
             if kcse_results:
-                has_degree_eligible = False
+                has_pure_degree_eligible = False
+                has_hybrid_degree_eligible = False
                 has_aspirational = False
                 diploma_options = []
+                
+                # Keywords that indicate hybrid/alternative programs
+                hybrid_indicators = ["with it", "and it", "business and", "records management", 
+                                    "information technology)", "arts, with", "education(arts)"]
 
                 for prog in programs:
-                    status, reason = self.check_eligibility(prog, kcse_results)
-                    eligibility_map[prog] = {"status": status, "reason": reason}
-                    if status == "ELIGIBLE": has_degree_eligible = True
-                    if status == "ASPIRATIONAL": has_aspirational = True
+                    status, reason, details = self.check_eligibility(prog, kcse_results)
+                    eligibility_map[prog] = {"status": status, "reason": reason, "details": details}
+                    
+                    if status == "ELIGIBLE":
+                        # Check if this is a hybrid/alternative program
+                        prog_lower = prog.lower()
+                        is_hybrid = any(indicator in prog_lower for indicator in hybrid_indicators)
+                        
+                        if is_hybrid:
+                            has_hybrid_degree_eligible = True
+                        else:
+                            has_pure_degree_eligible = True
+                    
+                    if status == "ASPIRATIONAL": 
+                        has_aspirational = True
                 
-                if not has_degree_eligible:
+                # Check for diploma pathways if no degree eligibility
+                if not has_pure_degree_eligible and not has_hybrid_degree_eligible:
                     dept_kw = dept.lower().split()
                     for req_name, req_data in self.kuccps_requirements.items():
                         if req_data.get('level') == "Diploma" and any(kw in req_name.lower() for kw in dept_kw):
-                            d_status, d_reason = self.check_eligibility(req_name, kcse_results)
+                            d_status, d_reason, d_details = self.check_eligibility(req_name, kcse_results)
                             if d_status == "ELIGIBLE":
-                                eligibility_map[req_name] = {"status": "ELIGIBLE", "reason": f"Qualify for Diploma Pathway: {d_reason}"}
+                                eligibility_map[req_name] = {"status": "ELIGIBLE", "reason": f"Qualify for Diploma Pathway: {d_reason}", "details": d_details}
                                 diploma_options.append(req_name)
 
-                if has_degree_eligible: dept_status = "ELIGIBLE"
-                elif diploma_options: dept_status = "ELIGIBLE (DIPLOMA)"
-                elif has_aspirational: dept_status = "ASPIRATIONAL"
-                else: dept_status = "NOT ELIGIBLE"
+                # Determine final department status with more nuance
+                if has_pure_degree_eligible: 
+                    dept_status = "ELIGIBLE"
+                elif has_hybrid_degree_eligible:
+                    dept_status = "ELIGIBLE (HYBRID)"
+                elif diploma_options: 
+                    dept_status = "ELIGIBLE (DIPLOMA)"
+                elif has_aspirational: 
+                    dept_status = "ASPIRATIONAL"
+                else: 
+                    dept_status = "NOT ELIGIBLE"
 
             # PHASE 5: ELIGIBILITY-AWARE RATIONALE
+            interest_score = score_data['interest_score']
+            demand_score = score_data['demand_score']
+            final_score = score_data['final_score']
+            job_count = score_data['job_count']
+            interest_contribution = score_data['interest_contribution']
+            market_contribution = score_data['market_contribution']
+
             primary_skill = skills[0] if skills else "specialized techniques"
             matched_keywords = [kw for kw in department_keywords.get(dept, []) if kw in user_tokens]
             
-            comprehensive_rationale = self._generate_rationale(dept_status, dept, score_data['interest_score'], score_data['job_count'], primary_skill, matched_keywords, skills)
+            comprehensive_rationale = self._generate_rationale(dept_status, dept, interest_score, job_count, primary_skill, matched_keywords, skills)
 
-            # WHY BEST (Dynamic Strategy Context)
             # WHY BEST (Dynamic Strategy Context)
             if alpha > 0.8:
                 why_best = f"**Passion-First Priority**: Ranked #1 because it perfectly aligns with your stated interests, ignoring market noise."
@@ -311,72 +533,12 @@ class CareerRecommender:
             else:
                 why_best = f"**Balanced Choice**: An ideal trade-off between your happiness and your paycheck."
 
-            # Extract score data for clarity
-            interest_score = score_data['interest_score']
-            demand_score = score_data['demand_score']
-            final_score = score_data['final_score']
-            job_count = score_data['job_count']
-            interest_contribution = score_data['interest_contribution']
-            market_contribution = score_data['market_contribution']
-
-            # Market context
-            if job_count > 30:
-                market_advice = f"🔥 **High Demand**: We found over {job_count} active job listings in this field recently."
-                market_outlook = "Excellent. The industry is rapidly expanding with high volumes of entry-level and senior roles."
-            elif job_count > 0:
-                market_advice = f"📈 **Steady Growth**: There are {job_count} current openings matching this field."
-                market_outlook = "Stable. There is a consistent need for professionals, providing reliable career progression."
-            else:
-                market_advice = "🔍 **Niche Field**: Opportunities may be specialized or emerging."
-                market_outlook = "Competitive/Specialized. Roles may require higher specialization or are emerging in the local market."
-
-            # PHASE 4: ELIGIBILITY PROCESSING (Integrated for Tone-Aware Rationale)
-            dept_status = "UNKNOWN"
-            eligibility_map = {}
-            if kcse_results:
-                has_degree_eligible = False
-                has_aspirational = False
-                diploma_options = []
-
-                for prog in programs:
-                    status, reason = self.check_eligibility(prog, kcse_results)
-                    eligibility_map[prog] = {"status": status, "reason": reason}
-                    if status == "ELIGIBLE": has_degree_eligible = True
-                    if status == "ASPIRATIONAL": has_aspirational = True
-                
-                if not has_degree_eligible:
-                    dept_kw = dept.lower().split()
-                    for req_name, req_data in self.kuccps_requirements.items():
-                        if req_data.get('level') == "Diploma" and any(kw in req_name.lower() for kw in dept_kw):
-                            d_status, d_reason = self.check_eligibility(req_name, kcse_results)
-                            if d_status == "ELIGIBLE":
-                                eligibility_map[req_name] = {"status": "ELIGIBLE", "reason": f"Qualify for Diploma Pathway: {d_reason}"}
-                                diploma_options.append(req_name)
-
-                if has_degree_eligible: dept_status = "ELIGIBLE"
-                elif diploma_options: dept_status = "ELIGIBLE (DIPLOMA)"
-                elif has_aspirational: dept_status = "ASPIRATIONAL"
-                else: dept_status = "NOT ELIGIBLE"
-
-            # PHASE 5: ELIGIBILITY-AWARE RATIONALE
-            primary_skill = skills[0] if skills else "specialized techniques"
-            matched_keywords = [kw for kw in department_keywords.get(dept, []) if kw in user_tokens]
-            
-            comprehensive_rationale = self._generate_rationale(dept_status, dept, interest_score, job_count, primary_skill, matched_keywords, skills)
-
-            # WHY BEST (Dynamic Strategy Context)
-            if alpha > 0.8:
-                why_best = f"**Passion-First Priority**: This is ranked highly because it matches your intrinsic motivations perfectly."
-            elif beta > 0.6:
-                why_best = f"**Market-First Priority**: This sector is prioritized for job security with {job_count} current openings."
-            elif is_mixed_interest and interest_score in top_scores:
-                why_best = f"**Interdisciplinary Fit**: Since you have diverse interests, {dept} is a great anchor."
-            elif interest_score > demand_score + 0.3:
-                why_best = f"**Personal Strength**: Your passion for this field significantly outweighs general market trends."
-            elif demand_score > interest_score + 0.3:
-                why_best = f"**Strategic Choice**: This field offers massive growth opportunities in the current Kenyan economy."
-            else:
-                why_best = f"**The Sweet Spot**: An ideal balance between your personal interests and healthy market demand."
+            # Adjust confidence per-department using actual job_count
+            loc_confidence, loc_conf_reason = confidence, conf_reason
+            if job_count > 20:
+                loc_confidence = "High"; loc_conf_reason = "High local job evidence supports this recommendation."
+            elif job_count == 0 and interest_score >= 0.4:
+                loc_confidence = "Medium"; loc_conf_reason = "High interest match, but limited local job data available to verify."
 
             recommendations.append({
                 'dept': dept,
@@ -385,8 +547,8 @@ class CareerRecommender:
                 'demand_score': demand_score,
                 'interest_contribution': interest_contribution,
                 'market_contribution': market_contribution,
-                'confidence': confidence,
-                'conf_reason': conf_reason,
+                'confidence': loc_confidence,
+                'conf_reason': loc_conf_reason,
                 'skills': skills,
                 'programs': programs,
                 'university_mapping': {p: self.university_map.get(p, ["Consult KUCCPS Portal for Institutions"])[:5] for p in programs},
@@ -405,6 +567,7 @@ class CareerRecommender:
                     'hybrid': []
                 }
             })
+
 
         # FALLBACK: If still empty, return top 3 absolute fits ignoring threshold
         if not recommendations:
@@ -448,17 +611,17 @@ class CareerRecommender:
                     diplomas = []
 
                     for p in prog_info:
-                        status, reason = self.check_eligibility(p, kcse_results)
-                        prog_eligibility[p] = {"status": status, "reason": reason}
+                        status, reason, details = self.check_eligibility(p, kcse_results)
+                        prog_eligibility[p] = {"status": status, "reason": reason, "details": details}
                         if status == "ELIGIBLE": has_deg = True
                         if status == "ASPIRATIONAL": has_asp = True
                     
                     if not has_deg:
                         for req_name, req_data in self.kuccps_requirements.items():
                             if req_data.get('level') == "Diploma" and any(kw in req_name.lower() for kw in dept.lower().split()):
-                                d_status, d_reason = self.check_eligibility(req_name, kcse_results)
+                                d_status, d_reason, d_details = self.check_eligibility(req_name, kcse_results)
                                 if d_status == "ELIGIBLE":
-                                    prog_eligibility[req_name] = {"status": "ELIGIBLE", "reason": f"Qualify for Diploma Pathway: {d_reason}"}
+                                    prog_eligibility[req_name] = {"status": "ELIGIBLE", "reason": f"Qualify for Diploma Pathway: {d_reason}", "details": d_details}
                                     diplomas.append(req_name)
 
                     recommendations[-1]['eligibility'] = prog_eligibility

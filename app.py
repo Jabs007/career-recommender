@@ -11,23 +11,184 @@ import textwrap
 # Set page config for a better look
 st.set_page_config(page_title="AI Career Recommender | Kenyan Edition", layout="wide", page_icon="🎓")
 
+# Helpers: language, persistence (bookmarks), simple utilities
+import os, json
+
+DATA_DIR = os.path.join(os.path.dirname(__file__), 'data')
+BOOKMARKS_FILE = os.path.join(DATA_DIR, 'bookmarks.json')
+CATEGORY_MAP_FILE = os.path.join(DATA_DIR, 'category_mappings.json')
+
+def _ensure_data_dir():
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+    except Exception:
+        pass
+
+_ensure_data_dir()
+
+# Admin helpers
+import io, hashlib
+
+def _file_info(path: str):
+    try:
+        ts = os.path.getmtime(path)
+        return datetime.fromtimestamp(ts).strftime('%Y-%m-%d %H:%M:%S')
+    except Exception:
+        return 'N/A'
+
+def _hash_job_row(title: str, company: str, desc: str) -> str:
+    h = hashlib.sha256()
+    h.update((str(title) + '|' + str(company) + '|' + str(desc)).encode('utf-8', errors='ignore'))
+    return h.hexdigest()
+
+def _load_category_mapping():
+    try:
+        if os.path.exists(CATEGORY_MAP_FILE):
+            with open(CATEGORY_MAP_FILE, 'r', encoding='utf-8') as f:
+                return json.load(f)
+    except Exception:
+        pass
+    return {}
+
+def _save_category_mapping(mapping: dict):
+    try:
+        with open(CATEGORY_MAP_FILE, 'w', encoding='utf-8') as f:
+            json.dump(mapping, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+# Language dictionary (basic scaffolding)
+if 'lang' not in st.session_state:
+    st.session_state['lang'] = 'English'
+
+i18n = {
+    'English': {
+        'filters_title': 'Filters and Sorting',
+        'filter_elig': 'Eligibility Status',
+        'filter_show_degree': 'Show Degree',
+        'filter_show_hybrid': 'Show Hybrid',
+        'filter_show_diploma': 'Show Diploma',
+        'filter_show_asp': 'Show Aspirational',
+        'filter_show_not': 'Show Not Eligible',
+        'filter_show_unknown': 'Show Unknown',
+        'filter_min_market': 'Minimum Market Demand (%)',
+        'filter_min_interest': 'Minimum Passion Match (%)',
+        'sort_by': 'Sort by',
+        'sort_final': 'Overall Score',
+        'sort_passion': 'Passion',
+        'sort_market': 'Market',
+        'compare_btn': 'Compare Selected',
+        'compare_title': 'Comparison',
+        'bookmark_btn': 'Bookmark',
+        'bookmarked_toast': 'Bookmarked',
+        'no_selection': 'Select at least 2 to compare.',
+        'language': 'Language'
+    },
+    'Kiswahili': {
+        'filters_title': 'Vichujio na Upangaji',
+        'filter_elig': 'Hali ya Ustahiki',
+        'filter_show_degree': 'Onyesha Shahada',
+        'filter_show_hybrid': 'Onyesha Mseto',
+        'filter_show_diploma': 'Onyesha Diploma',
+        'filter_show_asp': 'Onyesha ya Kutamani',
+        'filter_show_not': 'Onyesha Isiyostahiki',
+        'filter_show_unknown': 'Onyesha Isiyojulikana',
+        'filter_min_market': 'Mahitaji ya Soko ya Chini (%)',
+        'filter_min_interest': 'Ulinganifu wa Shauku wa Chini (%)',
+        'sort_by': 'Panga kwa',
+        'sort_final': 'Alama ya Jumla',
+        'sort_passion': 'Shauku',
+        'sort_market': 'Soko',
+        'compare_btn': 'Linganisha Zilizochaguliwa',
+        'compare_title': 'Ulinganisho',
+        'bookmark_btn': 'Hifadhi Alamisho',
+        'bookmarked_toast': 'Imehifadhiwa',
+        'no_selection': 'Chagua angalau 2 kulinganisha.',
+        'language': 'Lugha'
+    }
+}
+
+def t(key: str) -> str:
+    lang = st.session_state.get('lang', 'English')
+    return i18n.get(lang, i18n['English']).get(key, key)
+
+# Bookmark persistence
+def _load_bookmarks():
+    try:
+        if os.path.exists(BOOKMARKS_FILE):
+            with open(BOOKMARKS_FILE, 'r', encoding='utf-8') as f:
+                return json.load(f)
+    except Exception:
+        pass
+    return []
+
+def _save_bookmarks(items):
+    try:
+        with open(BOOKMARKS_FILE, 'w', encoding='utf-8') as f:
+            json.dump(items, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+if 'bookmarks' not in st.session_state:
+    st.session_state['bookmarks'] = _load_bookmarks()
+
+# Compare selections
+if 'compare_set' not in st.session_state:
+    st.session_state['compare_set'] = set()
+
+# Salary bands (indicative monthly KES ranges by department)
+SALARY_BANDS = {
+    "Information Technology": {"entry": (60000, 150000), "mid": (180000, 350000)},
+    "Business": {"entry": (40000, 100000), "mid": (120000, 250000)},
+    "Marketing & Sales": {"entry": (40000, 90000), "mid": (100000, 220000)},
+    "Finance & Accounting": {"entry": (50000, 120000), "mid": (150000, 300000)},
+    "Education": {"entry": (35000, 80000), "mid": (90000, 180000)},
+    "Data Science & Analytics": {"entry": (80000, 180000), "mid": (220000, 450000)},
+    "Project Management": {"entry": (60000, 150000), "mid": (180000, 350000)},
+    "Agriculture & Environmental": {"entry": (40000, 90000), "mid": (100000, 220000)},
+    "Law": {"entry": (70000, 160000), "mid": (200000, 400000)},
+    "Real Estate & Property": {"entry": (50000, 120000), "mid": (150000, 300000)},
+    "Engineering": {"entry": (60000, 150000), "mid": (180000, 350000)}
+}
+
+def get_salary_band(dept: str):
+    return SALARY_BANDS.get(dept, {"entry": (40000, 100000), "mid": (120000, 250000)})
+
+# Grades ordering and adjustment utility for sensitivity analysis
+GRADE_ORDER = ["A", "A-", "B+", "B", "B-", "C+", "C", "C-", "D+", "D", "D-", "E"]
+
+def adjust_grade(current: str, delta: int) -> str:
+    try:
+        if current not in GRADE_ORDER:
+            return current
+        idx = GRADE_ORDER.index(current)
+        idx_new = max(0, min(len(GRADE_ORDER)-1, idx + delta))
+        return GRADE_ORDER[idx_new]
+    except Exception:
+        return current
+
+# Micro-certification suggestions per department (indicative)
+MICROCERTS = {
+    "Information Technology": ["AZ-900 (Azure Fundamentals)", "AWS Certified Cloud Practitioner", "Google IT Support"],
+    "Data Science & Analytics": ["Google Data Analytics", "IBM Data Science", "SQL for Data Analysis"],
+    "Business": ["Excel Advanced", "Power BI Fundamentals", "QuickBooks Basics"],
+    "Marketing & Sales": ["Google Analytics", "Meta Blueprint (Basics)", "HubSpot Inbound"],
+    "Finance & Accounting": ["Excel for Finance", "QuickBooks", "CFA Investment Foundations"],
+    "Education": ["CBC Training Modules", "Digital Pedagogy Basics"],
+    "Engineering": ["AutoCAD Basics", "Project Safety / ISO Familiarization"],
+    "Project Management": ["CAPM / PRINCE2 Foundation", "Agile Scrum Fundamentals"],
+    "Agriculture & Environmental": ["GIS Fundamentals", "Agri-Tech and Post-Harvest Handling"],
+    "Law": ["Legal Tech Tools Basics", "Advanced Legal Writing"]
+}
+
 # Premium Design System: Glassmorphism & Micro-animations
 st.markdown("""
 <style>
     @import url('https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;800&family=Inter:wght@300;400;500;700&display=swap');
 
-    :root {
-        --primary: #4f46e5;
-        --secondary: #64748b;
-        --accent: #10b981;
-        --bg-glass: rgba(255, 255, 255, 0.75);
-        --border-glass: rgba(255, 255, 255, 0.4);
-        --shadow-soft: 0 8px 32px 0 rgba(31, 38, 135, 0.07);
-    }
-
     /* Base Styling */
     .stApp {
-        background: linear-gradient(135deg, #f1f5f9 0%, #e2e8f0 100%);
+        background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%);
         font-family: 'Inter', sans-serif;
     }
 
@@ -35,114 +196,81 @@ st.markdown("""
         font-family: 'Outfit', sans-serif !important;
         font-weight: 700 !important;
         color: #1e293b;
+        letter-spacing: -0.02em;
+    }
+
+    /* Hero Section */
+    .hero-container {
+        background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%);
+        padding: 40px;
+        border-radius: 24px;
+        color: white;
+        margin-bottom: 30px;
+        box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04);
+        position: relative;
+        overflow: hidden;
+    }
+    .hero-container::after {
+        content: '';
+        position: absolute;
+        top: -50%;
+        left: -50%;
+        width: 200%;
+        height: 200%;
+        background: radial-gradient(circle, rgba(255,255,255,0.1) 0%, transparent 60%);
+        transform: rotate(30deg);
     }
 
     /* Glass Panels */
     .glass-card {
-        background: var(--bg-glass);
-        backdrop-filter: blur(8px);
-        -webkit-backdrop-filter: blur(8px);
-        border: 1px solid var(--border-glass);
-        border-radius: 16px;
-        padding: 24px;
-        box-shadow: var(--shadow-soft);
-        margin-bottom: 20px;
-        transition: all 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+        background: rgba(255, 255, 255, 0.85);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        border: 1px solid rgba(255, 255, 255, 0.5);
+        border-radius: 20px;
+        padding: 28px;
+        box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1);
+        margin-bottom: 25px;
+        transition: all 0.5s cubic-bezier(0.19, 1, 0.22, 1);
     }
     .glass-card:hover {
-        transform: translateY(-5px);
-        box-shadow: 0 12px 40px 0 rgba(31, 38, 135, 0.12);
-        border-color: rgba(79, 70, 229, 0.3);
+        transform: translateY(-8px);
+        box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04);
+        border-color: rgba(79, 70, 229, 0.4);
     }
 
-    /* Job Card Specific */
-    .job-card {
-        background: white;
+    /* Subject Inputs Group */
+    .subject-group {
+        background: #f8fafc;
+        border: 1px solid #e2e8f0;
         border-radius: 12px;
         padding: 15px;
-        border: 1px solid #e2e8f0;
-        transition: all 0.3s ease;
+        margin-bottom: 10px;
     }
-    .job-card:hover { border-color: var(--primary); box-shadow: 0 4px 12px rgba(79, 70, 229, 0.1); }
 
     /* Interactive Elements */
     .stButton > button {
-        border-radius: 12px !important;
+        border-radius: 14px !important;
         font-family: 'Outfit', sans-serif !important;
-        font-weight: 600 !important;
-        transition: all 0.2s !important;
+        font-weight: 700 !important;
+        padding: 12px 24px !important;
+        transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1) !important;
     }
     .stButton > button[kind="primary"] {
-        background: var(--primary) !important;
-        box-shadow: 0 4px 14px 0 rgba(79, 70, 229, 0.39) !important;
-    }
-
-    .search-btn {
-        background: var(--primary);
+        background: linear-gradient(135deg, #4f46e5 0%, #6366f1 100%) !important;
+        border: none !important;
         color: white !important;
-        padding: 12px 20px;
-        border-radius: 10px;
-        text-align: center;
-        text-decoration: none;
-        display: block;
-        font-weight: 700;
-        margin-bottom: 20px;
-        transition: all 0.3s;
+        box-shadow: 0 10px 15px -3px rgba(79, 70, 229, 0.4) !important;
+    }
+    .stButton > button[kind="primary"]:hover {
+        transform: translateY(-2px) scale(1.02);
+        box-shadow: 0 20px 25px -5px rgba(79, 70, 229, 0.5) !important;
     }
 
-    /* Custom Roadmap Steps */
-.roadmap-step {
-        border-left: 3px solid #cbd5e1;
-        padding-left: 20px;
-        margin-bottom: 25px;
-        position: relative;
+    /* Custom Selection Upgrade */
+    div[data-baseweb="select"] {
+        border-radius: 10px !important;
     }
-    .roadmap-step:before {
-        content: '';
-        position: absolute;
-        left: -8px;
-        top: 0;
-        width: 13px;
-        height: 13px;
-        background: var(--primary);
-        border-radius: 50%;
-        box-shadow: 0 0 0 4px rgba(79, 70, 229, 0.15);
-    }
-
-    /* Chat Bubbles Upgrade */
-    .chat-bubble {
-        padding: 14px 18px;
-        border-radius: 20px;
-        margin: 10px 0;
-        max-width: 85%;
-        font-size: 14.5px;
-        line-height: 1.6;
-        box-shadow: 0 2px 5px rgba(0,0,0,0.03);
-        animation: bubblePop 0.3s ease-out;
-    }
-    .chat-ai { background: #ffffff; border: 1px solid #e2e8f0; border-bottom-left-radius: 4px; }
-    .chat-user { background: var(--primary); color: white; margin-left: auto; border-bottom-right-radius: 4px; }
-
-    /* XAI & Confidence Chips */
-    .chip {
-        padding: 4px 12px;
-        border-radius: 100px;
-        font-size: 11px;
-        font-weight: 700;
-        text-transform: uppercase;
-        letter-spacing: 0.5px;
-    }
-    .chip-high { background: #d1fae5; color: #065f46; }
-    .chip-med { background: #fef3c7; color: #92400e; }
-    .chip-low { background: #fee2e2; color: #991b1b; }
-
-    /* Animations */
-    @keyframes bubblePop { from { opacity: 0; transform: scale(0.95); } to { opacity: 1; transform: scale(1); } }
-    
-    /* Custom Scrollbar */
-    ::-webkit-scrollbar { width: 8px; }
-    ::-webkit-scrollbar-track { background: #f1f5f9; }
-    ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -153,10 +281,40 @@ def get_recommender_instance():
 
 recommender = get_recommender_instance()
 
+# Query params for admin mode and deep link state
+try:
+    qp = st.query_params if hasattr(st, 'query_params') else st.experimental_get_query_params()
+except Exception:
+    qp = {}
+admin_mode = ('admin' in qp and (qp['admin'] == 'true' or qp['admin'] == ['true']))
+
+# Data health banner: surface critical dataset issues in UI
+try:
+    data_health_issues = []
+    # Demand data check
+    if getattr(recommender, 'demand_df', None) is None or recommender.demand_df.empty:
+        data_health_issues.append("Job market demand data is missing or empty. Market-weighted scores will be degraded.")
+    # KUCCPS requirements check
+    if not getattr(recommender, 'kuccps_requirements', {}):
+        data_health_issues.append("KUCCPS academic requirements are missing. Eligibility status will show as UNKNOWN.")
+    # Skill map check
+    if not getattr(recommender, 'skill_map', {}):
+        data_health_issues.append("Career skill map is missing. Skills/programs will fall back to defaults.")
+    if data_health_issues:
+        with st.container():
+            for issue in data_health_issues:
+                st.warning(issue)
+except Exception:
+    pass
+
 # Sidebar: Dynamic Strategy Controls
 with st.sidebar:
     st.image("https://img.icons8.com/fluency/96/graduation-cap.png", width=60)
     st.title("System Controls")
+    st.markdown("---")
+
+    # Language selector
+    st.selectbox(t('language'), ['English', 'Kiswahili'], key='lang')
     st.markdown("---")
     
     st.subheader("🎯 Recommendation Logic")
@@ -210,21 +368,245 @@ with st.sidebar:
     st.write("Job Market Sync: **ACTIVE**")
     st.caption(f"Last Scanned: {date.today().strftime('%Y-%m-%d')}")
     
-    if st.button("Sync Market Data", width='stretch'):
-         with st.status("Fetching Live Jobs..."):
-             st.cache_resource.clear() # Clear stale model/data cache
-             st.toast("Connecting to MyJobMag Kenya...", icon="📡")
-             st.toast("Parsing Career Snippets...", icon="🔍")
-             st.success("Global Cache Cleared & Data Synced!")
+    # Non-blocking Quick Sync
+    # Track last known file mtimes for detection
+    jobs_path = os.path.join(os.path.dirname(__file__), 'data', 'myjobmag_jobs.csv')
+    demand_path = os.path.join(os.path.dirname(__file__), 'data', 'job_demand_metrics.csv')
+    def _mtime(p):
+        try:
+            return os.path.getmtime(p)
+        except Exception:
+            return 0
+    if 'sync_last_mtimes' not in st.session_state:
+        st.session_state['sync_last_mtimes'] = {'jobs': _mtime(jobs_path), 'demand': _mtime(demand_path)}
+    if 'sync_in_progress' not in st.session_state:
+        st.session_state['sync_in_progress'] = False
+
+    col_sync1, col_sync2 = st.columns([2,1])
+    with col_sync1:
+        if st.button("Quick Sync (background)", width='stretch'):
+            try:
+                import subprocess, sys
+                project_root = os.path.dirname(__file__)
+                quick_update_path = os.path.join(project_root, 'quick_update.py')
+                update_jobs_path = os.path.join(project_root, 'update_jobs.py')
+                script_to_run = quick_update_path if os.path.exists(quick_update_path) else update_jobs_path
+                env = os.environ.copy()
+                env["PYTHONIOENCODING"] = "utf-8"
+                # Launch detached process (no wait)
+                subprocess.Popen([sys.executable, script_to_run], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+                st.session_state['sync_in_progress'] = True
+                st.session_state['sync_last_mtimes'] = {'jobs': _mtime(jobs_path), 'demand': _mtime(demand_path)}
+                st.toast("Background sync started.", icon="📡")
+            except Exception as e:
+                st.error(f"Could not start background sync: {e}")
+    with col_sync2:
+        if admin_mode and st.button("Full Sync (admin)"):
+            try:
+                import subprocess, sys
+                env = os.environ.copy(); env["PYTHONIOENCODING"] = "utf-8"
+                subprocess.Popen([sys.executable, os.path.join(os.path.dirname(__file__), 'update_jobs.py')], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+                st.session_state['sync_in_progress'] = True
+                st.session_state['sync_last_mtimes'] = {'jobs': _mtime(jobs_path), 'demand': _mtime(demand_path)}
+                st.toast("Full sync started.", icon="🕒")
+            except Exception as e:
+                st.error(f"Could not start full sync: {e}")
+
+    # Polling status
+    if st.session_state['sync_in_progress']:
+        now_jobs = _mtime(jobs_path); now_demand = _mtime(demand_path)
+        base = st.session_state['sync_last_mtimes']
+        if (now_jobs and now_jobs != base['jobs']) or (now_demand and now_demand != base['demand']):
+            st.toast("New data detected. Refreshing caches…", icon="🔄")
+            st.cache_resource.clear()
+            for k in ['recommendations', 'df_viz', 'student_query']:
+                if k in st.session_state:
+                    del st.session_state[k]
+            st.session_state['sync_in_progress'] = False
+            st.success("Sync complete. Data refreshed.")
+        else:
+            st.info("Sync in progress… This will update automatically when new data is saved.")
 
     st.markdown("---")
+
+    # Scholarships & Bursaries
+    with st.expander("🎓 Scholarships & Bursaries", expanded=False):
+        st.markdown("- HELB: Tuition loans; verify eligibility and application windows on the official portal.")
+        st.markdown("- County Bursaries: Apply via your county portal; proof of residence often required.")
+        st.markdown("- Equity Wings to Fly / ELIMU: For high-achieving, needy students; strict timelines.")
+        st.markdown("- Mastercard Foundation: Available via select partner universities; merit/need based.")
+        st.markdown("- University Bursaries: Campus financial aid offices offer need/merit assistance.")
+        st.markdown("- Corporate Foundations: KTDA Foundation, Family Bank Foundation, KCB Foundation; field-specific or need-based.")
+        st.caption("Always verify current details on official portals.")
+
+    # Intake Calendar & Reminders
+    with st.expander("🗓 Intake Calendar & Reminders", expanded=False):
+        st.markdown("- Typical intakes: January, May, September.")
+        st.markdown("- Apply 8–10 weeks before intended intake. Prepare documents early.")
+        st.markdown("- Reminder checklist (copy below):")
+        reminder = """
+        - KCSE result slip / transcript
+        - National ID (copy)
+        - 1–2 references / recommendation letters
+        - KUCCPS portal account ready
+        - Intake application window verified
+        - Scholarship / bursary deadlines noted
+        - Program-specific prerequisites checked
+        """
+        st.code(reminder, language="text")
+
     st.caption("AI Version: 2.1.0-Premium")
+
+# Admin Dashboard (hidden behind ?admin=true)
+if admin_mode:
+    st.markdown("---")
+    st.markdown("## 🔧 Admin: Data Health Dashboard")
+    try:
+        # File info
+        config_paths = {
+            'jobs_csv': 'data/myjobmag_jobs.csv',
+            'demand_csv': 'data/job_demand_metrics.csv',
+            'skill_map_json': 'data/career_skill_map.json',
+            'kuccps_csv': 'Kuccps/kuccps_courses.csv',
+            'requirements_json': 'Kuccps/kuccps_requirements.json'
+        }
+        c1, c2 = st.columns(2)
+        with c1:
+            st.markdown("**Datasets Modified**")
+            for k, rel in config_paths.items():
+                st.write(f"{k}: {_file_info(os.path.join(os.path.dirname(__file__), rel))}")
+        with c2:
+            st.markdown("**Row counts**")
+            try:
+                jobs_df = getattr(recommender, 'jobs_df', pd.DataFrame())
+                demand_df = getattr(recommender, 'demand_df', pd.DataFrame())
+                st.write(f"jobs_df rows: {len(jobs_df)}")
+                st.write(f"demand_df rows: {len(demand_df)}")
+                if not jobs_df.empty:
+                    if 'Department' in jobs_df.columns:
+                        st.write(f"Unique Department: {jobs_df['Department'].nunique()}")
+                    if 'DeptNorm' in jobs_df.columns:
+                        st.write(f"Unique DeptNorm: {jobs_df['DeptNorm'].nunique()}")
+            except Exception:
+                pass
+
+        # Unmapped categories and reconciliation tool
+        st.markdown("### Category Reconciliation")
+        cat_map = _load_category_mapping()
+        internal_depts = list(SALARY_BANDS.keys())
+        jobs_df = getattr(recommender, 'jobs_df', pd.DataFrame())
+        raw_cats = []
+        src_col = None
+        if not jobs_df.empty:
+            src_col = 'Department' if 'Department' in jobs_df.columns else ('Category' if 'Category' in jobs_df.columns else None)
+            if src_col:
+                raw_series = jobs_df[src_col].fillna('').astype(str).str.strip()
+                raw_series = raw_series.replace({'': None}).dropna()
+                raw_cats = sorted(set(raw_series))
+                # Show counts for visibility
+                with st.expander("Source category counts", expanded=False):
+                    try:
+                        counts = raw_series.value_counts().rename_axis('RawCategory').reset_index(name='Count')
+                        st.dataframe(counts, hide_index=True, width='stretch')
+                    except Exception:
+                        pass
+        unmapped = [c for c in raw_cats if c not in cat_map]
+        if unmapped:
+            st.caption("Map the following source categories to internal departments (top 50 shown):")
+            new_map = {}
+            for uc in unmapped[:50]:
+                sel = st.selectbox(f"{uc}", internal_depts, key=f"map_{uc}")
+                new_map[uc] = sel
+            # Manual add
+            with st.expander("Add a custom mapping", expanded=False):
+                raw_key = st.text_input("Raw category label (exact)")
+                sel_dep = st.selectbox("Map to department", internal_depts, key="map_custom")
+                if st.button("Add mapping") and raw_key:
+                    new_map[raw_key] = sel_dep
+                    st.success(f"Staged mapping: {raw_key} -> {sel_dep}")
+            cbtn1, cbtn2, cbtn3 = st.columns(3)
+            with cbtn1:
+                if st.button("Save Category Mapping"):
+                    cat_map.update(new_map)
+                    _save_category_mapping(cat_map)
+                    st.success("Category mappings saved.")
+            with cbtn2:
+                if st.button("Apply mapping to current data") and not jobs_df.empty and src_col:
+                    try:
+                        # Recompute DeptNorm in-memory using cat_map; fallback to existing DeptNorm
+                        df2 = jobs_df.copy()
+                        df2['DeptNorm'] = df2[src_col].map(cat_map).fillna(df2.get('DeptNorm', df2[src_col]))
+                        # Simple title-based override: if DeptNorm is IT but title hints other dept, keep existing recommender inference downstream
+                        st.success("Applied mapping in-memory. Preview distribution:")
+                        st.dataframe(df2['DeptNorm'].value_counts().rename_axis('DeptNorm').reset_index(name='Count'), hide_index=True)
+                    except Exception as e:
+                        st.error(f"Could not apply mapping: {e}")
+            with cbtn3:
+                if st.button("Persist updated DeptNorm to CSV (atomic)") and not jobs_df.empty:
+                    try:
+                        import tempfile
+                        base_dir = os.path.dirname(__file__)
+                        csv_path = os.path.join(base_dir, 'data', 'myjobmag_jobs.csv')
+                        df2 = jobs_df.copy()
+                        if src_col:
+                            df2['DeptNorm'] = df2[src_col].map(cat_map).fillna(df2.get('DeptNorm', df2[src_col]))
+                        fd, tmp_path = tempfile.mkstemp(prefix='myjobmag_jobs_', suffix='.csv', dir=os.path.join(base_dir, 'data'))
+                        os.close(fd)
+                        df2.to_csv(tmp_path, index=False, encoding='utf-8')
+                        os.replace(tmp_path, csv_path)
+                        st.success("CSV updated. Background sync will pick this up on next check.")
+                    except Exception as e:
+                        st.error(f"Persist failed: {e}")
+        else:
+            st.info("No unmapped categories detected or jobs dataset is empty.")
+
+        # Deduplication stats
+        st.markdown("### Jobs Deduplication Stats")
+        if not jobs_df.empty:
+            if all(col in jobs_df.columns for col in ['Job Title', 'Company', 'Description']):
+                try:
+                    hashes = jobs_df.apply(lambda r: _hash_job_row(r['Job Title'], r['Company'], r['Description']), axis=1)
+                    dup_count = int(hashes.duplicated().sum())
+                    st.write(f"Potential duplicates by hash: {dup_count}")
+                except Exception:
+                    st.write("Could not compute duplicates hash.")
+            else:
+                st.write("Jobs CSV missing columns for deduplication (Job Title, Company, Description).")
+
+        # Logs viewer
+        st.markdown("### Update Logs (tail)")
+        log_paths = [
+            os.path.join(os.path.dirname(__file__), 'etl', 'scraper_log.txt'),
+            os.path.join(os.path.dirname(__file__), 'logs', 'scrape.log')
+        ]
+        content = None
+        for lp in log_paths:
+            if os.path.exists(lp):
+                try:
+                    with open(lp, 'r', encoding='utf-8', errors='ignore') as f:
+                        lines = f.readlines()
+                        content = ''.join(lines[-200:])
+                        break
+                except Exception:
+                    pass
+        if content:
+            st.code(content, language='text')
+        else:
+            st.caption("No logs found.")
+    except Exception:
+        st.warning("Admin dashboard encountered an error.")
 
 # --- REPLACED BY ROOT MASTER STYLESHEET ---
 
 # Main Content
-st.title("🎓 AI Career Roadmap Recommender")
-st.markdown("#### *Your Strategic Journey from Passion to Profession*")
+st.markdown("""
+<div class="hero-container">
+    <h1 style="color: white; margin: 0; font-size: 36px;">🎓 AI Career Success Engine</h1>
+    <p style="color: rgba(255,255,255,0.9); font-size: 18px; margin-top: 10px;">
+        Architect Your Future with Semantic Analysis & Market Reality.
+    </p>
+</div>
+""", unsafe_allow_html=True)
 
 # --- GUIDANCE SYSTEM: START ---
 with st.expander("🆕 New here? Unlock the power of AI Guidance", expanded=False):
@@ -263,7 +645,7 @@ with temp_col3:
     if st.button("🎨 Creative Professional"):
         template_text = "I love digital art, design, and storytelling. I enjoy creating visual content and want to work in media or advertising."
 with temp_col4:
-    if st.button("� Business Leader"):
+    if st.button("💼 Business Leader"):
         template_text = "I am interested in commerce, strategy, and leading teams. I excel in business studies and want to grow companies."
 
 # Layout: 2 columns for Input
@@ -281,45 +663,73 @@ with st.container():
         with k_col1:
             mean_grade = st.selectbox("KCSE Mean Grade", ["A", "A-", "B+", "B", "B-", "C+", "C", "C-", "D+", "D", "D-", "E"], index=5)
         
-        st.markdown("##### 📝 Core & Elective Subject Grades")
-        s_col1, s_col2, s_col3, s_col4 = st.columns(4)
+        st.markdown("##### 📝 Core & Group II Subjects")
+        s_col1, s_col2, s_col3 = st.columns(3)
         grades_list = ["A", "A-", "B+", "B", "B-", "C+", "C", "C-", "D+", "D", "D-", "E", "N/A"]
         
         with s_col1:
-            g_math = st.selectbox("Mathematics", grades_list, index=6)
-            g_eng = st.selectbox("English", grades_list, index=6)
-            g_hist = st.selectbox("History", grades_list, index=12)
+            g_math = st.selectbox("Mathematics (MAT)", grades_list, index=6)
+            g_eng = st.selectbox("English (ENG)", grades_list, index=6)
+            g_kis = st.selectbox("Kiswahili (KIS)", grades_list, index=6)
+            
         with s_col2:
-            g_kis = st.selectbox("Kiswahili", grades_list, index=6)
-            g_bio = st.selectbox("Biology", grades_list, index=6)
-            g_geo = st.selectbox("Geography", grades_list, index=12)
-        with s_col3:
-            g_chem = st.selectbox("Chemistry", grades_list, index=8)
-            g_phys = st.selectbox("Physics", grades_list, index=8)
-            g_comp = st.selectbox("Computer Studies", grades_list, index=12)
-        with s_col4:
-            st.info("💡 Pro-tip: Better grades in Math & Physics open up more Engineering & Tech paths.")
+            g_bio = st.selectbox("Biology (BIO)", grades_list, index=12)
+            g_chem = st.selectbox("Chemistry (CHE)", grades_list, index=12)
+            g_phys = st.selectbox("Physics (PHY)", grades_list, index=12)
 
-    # Display the entered KCSE results
-    st.markdown("### 📝 Your Entered KCSE Grades")
-    st.write(f"**KCSE Mean Grade:** {mean_grade}")
-    st.markdown("##### 📝 Core & Elective Subject Grades")
-    
-    # Create a DataFrame for better display
-    grades_df = pd.DataFrame({
-        "Subject": ["Mathematics", "English", "History", "Kiswahili", "Biology", "Geography", "Chemistry", "Physics", "Computer Studies"],
-        "Grade": [g_math, g_eng, g_hist, g_kis, g_bio, g_geo, g_chem, g_phys, g_comp]
-    })
-    
-    st.table(grades_df)
+        with s_col3:
+            g_hist = st.selectbox("History (HIS)", grades_list, index=12)
+            g_geo = st.selectbox("Geography (GEO)", grades_list, index=12)
+            g_cre = st.selectbox("CRE/IRE/HRE", grades_list, index=12)
+
+        st.markdown("##### 🧪 Group IV & V (Technical & Creative)")
+        s_col4, s_col5, s_col6 = st.columns(3)
+        with s_col4:
+            g_agri = st.selectbox("Agriculture (AGR)", grades_list, index=12)
+            g_comp = st.selectbox("Computer Studies (COM)", grades_list, index=12)
+            g_bus = st.selectbox("Business Studies (BUS)", grades_list, index=12)
+        with s_col5:
+            g_hom = st.selectbox("Home Science (HOM)", grades_list, index=12)
+            g_art = st.selectbox("Art & Design (ART)", grades_list, index=12)
+            g_mus = st.selectbox("Music (MUS)", grades_list, index=12)
+        with s_col6:
+            g_avi = st.selectbox("Aviation (AVI)", grades_list, index=12)
+            g_fre = st.selectbox("French (FRE)", grades_list, index=12)
+            g_ger = st.selectbox("German (GER)", grades_list, index=12)
+
+        with st.expander("🛠️ Advanced Technical Subjects (Group IV)"):
+            t_col1, t_col2, t_col3 = st.columns(3)
+            with t_col1:
+                g_ele = st.selectbox("Electricity (ELE)", grades_list, index=12)
+                g_pwr = st.selectbox("Power Mechanics (PWR)", grades_list, index=12)
+            with t_col2:
+                g_met = st.selectbox("Metalwork (MET)", grades_list, index=12)
+                g_wod = st.selectbox("Woodwork (WOD)", grades_list, index=12)
+            with t_col3:
+                g_bst = st.selectbox("Building Const (BST)", grades_list, index=12)
+                g_drw = st.selectbox("Drawing & Design (DRW)", grades_list, index=12)
+
+    # Dictionary for easier processing
+    grades_dict = {
+        "Mathematics": g_math, "English": g_eng, "Kiswahili": g_kis,
+        "Biology": g_bio, "Chemistry": g_chem, "Physics": g_phys,
+        "History": g_hist, "Geography": g_geo, "CRE": g_cre,
+        "Business Studies": g_bus, "Agriculture": g_agri, "Computer Studies": g_comp,
+        "Home Science": g_hom, "Art and Design": g_art, "Music": g_mus,
+        "French": g_fre, "German": g_ger, "Aviation": g_avi,
+        "Electricity": g_ele, "Power Mechanics": g_pwr, "Metalwork": g_met,
+        "Woodwork": g_wod, "Building Construction": g_bst, "Drawing and Design": g_drw
+    }
+
+    # Display results
+    st.markdown("### 📝 Your Academic Profile Summary")
+    st.write(f"**Mean Grade:** {mean_grade}")
+    active_grades = {k: v for k, v in grades_dict.items() if v != "N/A"}
+    st.table(pd.DataFrame(active_grades.items(), columns=["Subject", "Grade"]))
 
     kcse_data = {
         "mean_grade": mean_grade,
-        "subjects": {
-            "Mathematics": g_math, "English": g_eng, "Kiswahili": g_kis,
-            "Biology": g_bio, "Chemistry": g_chem, "Physics": g_phys,
-            "Computer Studies": g_comp, "Geography": g_geo, "History": g_hist
-        }
+        "subjects": grades_dict
     }
 
 st.markdown("---")
@@ -388,7 +798,7 @@ if 'recommendations' in st.session_state:
         data=pdf_buffer,
         file_name=f"AI_Career_Report_{datetime.now().strftime('%Y%m%d')}.pdf",
         mime="application/pdf",
-        use_container_width=True,
+        width='stretch',
         type="primary"
     )
 
@@ -396,16 +806,105 @@ if 'recommendations' in st.session_state:
     
     with tabs[0]:
         st.markdown("### [Path] Your Tailored Career Roadmaps")
-        
-        # Grouping Logic
-        eligible_recs = [r for r in recommendations if r.get('dept_status') == "ELIGIBLE"]
-        diploma_recs = [r for r in recommendations if r.get('dept_status') == "ELIGIBLE (DIPLOMA)"]
-        aspirational_recs = [r for r in recommendations if r.get('dept_status') == "ASPIRATIONAL"]
-        ineligible_recs = [r for r in recommendations if r.get('dept_status') == "NOT ELIGIBLE"]
-        unknown_recs = [r for r in recommendations if r.get('dept_status') == "UNKNOWN"]
+
+        # Filters & Sorting UI
+        with st.expander(t('filters_title'), expanded=False):
+            c1, c2, c3 = st.columns(3)
+            with c1:
+                st.caption(t('filter_elig'))
+                f_degree = st.checkbox(t('filter_show_degree'), value=True, key='f_degree')
+                f_hybrid = st.checkbox(t('filter_show_hybrid'), value=True, key='f_hybrid')
+            with c2:
+                f_diploma = st.checkbox(t('filter_show_diploma'), value=True, key='f_diploma')
+                f_asp = st.checkbox(t('filter_show_asp'), value=True, key='f_asp')
+            with c3:
+                f_not = st.checkbox(t('filter_show_not'), value=True, key='f_not')
+                f_unknown = st.checkbox(t('filter_show_unknown'), value=False, key='f_unknown')
+            c4, c5 = st.columns(2)
+            with c4:
+                min_market = st.slider(t('filter_min_market'), 0, 100, 0, 5)
+            with c5:
+                min_interest = st.slider(t('filter_min_interest'), 0, 100, 0, 5)
+            sort_choice = st.selectbox(t('sort_by'), [t('sort_final'), t('sort_passion'), t('sort_market')], index=0)
+
+        # Apply filters
+        status_allow = set()
+        if st.session_state.get('f_degree', True): status_allow.add('ELIGIBLE')
+        if st.session_state.get('f_hybrid', True): status_allow.add('ELIGIBLE (HYBRID)')
+        if st.session_state.get('f_diploma', True): status_allow.add('ELIGIBLE (DIPLOMA)')
+        if st.session_state.get('f_asp', True): status_allow.add('ASPIRATIONAL')
+        if st.session_state.get('f_not', True): status_allow.add('NOT ELIGIBLE')
+        if st.session_state.get('f_unknown', False): status_allow.add('UNKNOWN')
+
+        recs_view = [r for r in recommendations
+                     if r.get('dept_status') in status_allow
+                     and int((r.get('demand_score', 0.0) or 0.0) * 100) >= min_market
+                     and int((r.get('interest_score', 0.0) or 0.0) * 100) >= min_interest]
+
+        # Sorting
+        if sort_choice == t('sort_passion'):
+            recs_view.sort(key=lambda x: x.get('interest_score', 0.0), reverse=True)
+        elif sort_choice == t('sort_market'):
+            recs_view.sort(key=lambda x: x.get('demand_score', 0.0), reverse=True)
+        else:
+            recs_view.sort(key=lambda x: x.get('final_score', 0.0), reverse=True)
+
+        # Export
+        try:
+            df_export = pd.DataFrame([{
+                'Department': r['dept'],
+                'Status': r.get('dept_status','UNKNOWN'),
+                'FinalScore': r.get('final_score',0.0),
+                'Passion': r.get('interest_score',0.0),
+                'Market': r.get('demand_score',0.0),
+                'Jobs': r.get('job_count','N/A')
+            } for r in recs_view])
+            col_exp1, col_exp2 = st.columns(2)
+            with col_exp1:
+                csv_bytes = df_export.to_csv(index=False).encode('utf-8')
+                st.download_button("Export CSV", csv_bytes, file_name="recommendations.csv", mime="text/csv", width='stretch')
+            with col_exp2:
+                xls_buf = io.BytesIO()
+                with pd.ExcelWriter(xls_buf, engine='xlsxwriter') as writer:
+                    df_export.to_excel(writer, index=False, sheet_name='Recs')
+                st.download_button("Export Excel", xls_buf.getvalue(), file_name="recommendations.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", width='stretch')
+        except Exception:
+            pass
+
+        # Compare panel
+        st.markdown(f"#### {t('compare_title')}")
+        if st.button(t('compare_btn')):
+            if len(st.session_state['compare_set']) < 2:
+                st.info(t('no_selection'))
+            else:
+                pass  # selection persists below
+        if st.session_state['compare_set']:
+            cmp_depts = list(st.session_state['compare_set'])[:3]
+            cols = st.columns(len(cmp_depts))
+            for i, dept in enumerate(cmp_depts):
+                with cols[i]:
+                    match = next((r for r in recs_view if r['dept'] == dept), None)
+                    if not match:
+                        match = next((r for r in recommendations if r['dept'] == dept), None)
+                    if match:
+                        st.markdown(f"**{match['dept']}**")
+                        st.caption(f"Status: {match.get('dept_status','UNKNOWN')}")
+                        st.metric("Overall", f"{match['final_score']:.0%}")
+                        st.metric("Passion", f"{match['interest_score']:.0%}")
+                        st.metric("Market", f"{match['demand_score']:.0%}")
+                        st.caption(f"Jobs: {match.get('job_count','N/A')}")
+
+        # Grouping Logic on filtered view
+        eligible_recs = [r for r in recs_view if r.get('dept_status') == "ELIGIBLE"]
+        hybrid_recs = [r for r in recs_view if r.get('dept_status') == "ELIGIBLE (HYBRID)"]
+        diploma_recs = [r for r in recs_view if r.get('dept_status') == "ELIGIBLE (DIPLOMA)"]
+        aspirational_recs = [r for r in recs_view if r.get('dept_status') == "ASPIRATIONAL"]
+        ineligible_recs = [r for r in recs_view if r.get('dept_status') == "NOT ELIGIBLE"]
+        unknown_recs = [r for r in recs_view if r.get('dept_status') == "UNKNOWN"]
 
         groups = [
             ("[Eligible] Eligible & Recommended (Degree)", eligible_recs, "#10b981"),
+            ("[Hybrid] Eligible via Hybrid Programs", hybrid_recs, "#06b6d4"),
             ("[Diploma] Diploma / TVET Pathways", diploma_recs, "#0ea5e9"),
             ("[Gap] Aspirational Options", aspirational_recs, "#f59e0b"),
             ("[Blocked] Currently Not Eligible", ineligible_recs, "#ef4444"),
@@ -442,6 +941,31 @@ if 'recommendations' in st.session_state:
                                 </div>
                             </div>
                         """, unsafe_allow_html=True)
+
+                        # Actions: Compare & Bookmark
+                        act1, act2 = st.columns([1,1])
+                        with act1:
+                            chk_key = f"cmp_{rec['dept']}"
+                            checked = st.checkbox(f"Add to compare", key=chk_key, value=(rec['dept'] in st.session_state['compare_set']))
+                            if checked:
+                                st.session_state['compare_set'].add(rec['dept'])
+                            else:
+                                st.session_state['compare_set'].discard(rec['dept'])
+                        with act2:
+                            if st.button(t('bookmark_btn'), key=f"bm_{global_idx}"):
+                                bm = {
+                                    'dept': rec['dept'],
+                                    'timestamp': datetime.now().isoformat(timespec='seconds'),
+                                    'status': rec.get('dept_status','UNKNOWN'),
+                                    'final_score': rec.get('final_score',0.0),
+                                    'interest_score': rec.get('interest_score',0.0),
+                                    'demand_score': rec.get('demand_score',0.0)
+                                }
+                                # avoid duplicates by dept+status+score signature
+                                if bm not in st.session_state['bookmarks']:
+                                    st.session_state['bookmarks'].append(bm)
+                                    _save_bookmarks(st.session_state['bookmarks'])
+                                    st.toast(t('bookmarked_toast'))
                         
                         c_left, c_right = st.columns([2, 1])
                         dept_status = rec.get('dept_status', 'UNKNOWN')
@@ -486,10 +1010,39 @@ if 'recommendations' in st.session_state:
                                     st.markdown("#### [Logic] Academic Reality & Strategy")
                                 elif rec.get('dept_status') == "ELIGIBLE (DIPLOMA)":
                                     st.markdown("#### [Edu] Your Diploma Pathway Strategy")
+                                elif rec.get('dept_status') == "ELIGIBLE (HYBRID)":
+                                    st.markdown("#### [Path] Your Hybrid Program Strategy")
                                 else:
                                     st.markdown("#### [Target] Strategic Fit & Rationale")
                                     
                                 st.write(rec['comprehensive_rationale'])
+
+                                # Bridging Planner for Aspirational / Not Eligible
+                                if rec.get('dept_status') in ["ASPIRATIONAL", "NOT ELIGIBLE"]:
+                                    try:
+                                        missing_subjects = []
+                                        mean_missing = False
+                                        # Collate missing across programs for a concise plan
+                                        for p_name, p_info in rec.get('eligibility', {}).items():
+                                            for d in p_info.get('details', []):
+                                                if d.get('criterion') == 'Mean Grade' and d.get('status') == 'MISSING':
+                                                    mean_missing = True
+                                                elif d.get('status') == 'MISSING' and d.get('criterion') != 'Mean Grade':
+                                                    missing_subjects.append((d.get('criterion'), d.get('actual'), d.get('required')))
+                                        st.markdown("#### 🧩 Bridging Planner")
+                                        if mean_missing:
+                                            st.info("Your mean grade is below the minimum. Consider a Pre-University/TVET foundation term to strengthen your academic baseline.")
+                                        if missing_subjects:
+                                            st.caption("Subjects to bridge (target the required grade or better):")
+                                            for sub, actual, reqd in missing_subjects[:8]:
+                                                st.markdown(f"- {sub}: raise from {actual} to at least {reqd}")
+                                        st.caption("Recommended bridging routes (indicative durations):")
+                                        st.markdown("- University bridging modules (8–12 weeks)")
+                                        st.markdown("- TVET foundational certificates (3–6 months)")
+                                        st.markdown("- Private college short courses (4–8 weeks)")
+                                        st.success("Completing bridging improves degree eligibility and future competitiveness.")
+                                    except Exception:
+                                        pass
                                 
                                 # --- EXPERT ADVISORY SECTION ---
                                 st.markdown("#### 🧭 Expert Career Advisory")
@@ -506,6 +1059,38 @@ if 'recommendations' in st.session_state:
                                 }
                                 advice = adv_map.get(rec['dept'], "Focus on gaining practical skills and relevant certifications to stand out in this competitive field. Networking with professionals is key to unlocking the 'hidden job market'.")
                                 st.info(advice)
+
+                                # Confidence decomposition
+                                st.markdown("#### Confidence")
+                                st.info(f"Level: {rec.get('confidence','Medium')} — {rec.get('conf_reason','')}")
+
+                                # Eligibility Sensitivity (What-if)
+                                with st.expander("Eligibility Sensitivity (What-if)"):
+                                    try:
+                                        subject_options = list(grades_dict.keys())
+                                        sel_sub = st.selectbox("Subject to adjust", subject_options, key=f"sens_sub_{global_idx}")
+                                        step = st.slider("Adjust grade (steps)", -1, 1, 0, key=f"sens_step_{global_idx}")
+                                        # Build adjusted KCSE results
+                                        adj_subjects = dict(grades_dict)
+                                        current = adj_subjects.get(sel_sub, "E")
+                                        current = "E" if current == "N/A" else current
+                                        adj_subjects[sel_sub] = adjust_grade(current, step)
+                                        adj_kcse = {"mean_grade": mean_grade, "subjects": adj_subjects}
+                                        st.caption(f"New {sel_sub} grade: {adj_subjects[sel_sub]}")
+                                        # Show impact on first few programs
+                                        cols_wh = st.columns(2)
+                                        with cols_wh[0]:
+                                            st.markdown("**Original status**")
+                                        with cols_wh[1]:
+                                            st.markdown("**What-if status**")
+                                        for p_name in rec.get('programs', [])[:3]:
+                                            orig = rec.get('eligibility', {}).get(p_name, {}).get('status', 'UNKNOWN')
+                                            new_status, _, _ = recommender.check_eligibility(p_name, adj_kcse)
+                                            cols = st.columns(2)
+                                            with cols[0]: st.write(f"{p_name[:40]}…: {orig}")
+                                            with cols[1]: st.write(f"{p_name[:40]}…: {new_status}")
+                                    except Exception:
+                                        st.caption("Sensitivity analysis unavailable.")
 
                                 st.markdown("#### [Logic] Explainable Match Logic (XAI)")
                                 st.caption("Your recommendation is a blend of your stated interests and real-world job market data. Here's the breakdown:")
@@ -618,8 +1203,8 @@ if 'recommendations' in st.session_state:
                             st.markdown("#### 🎓 Academic Eligibility")
                             st.caption("This is a summary of programs you can join. The system checks against KUCCPS cluster points and subject requirements.")
 
-                            for prog in list(eligibility_map.keys())[:4]:
-                                elig = eligibility_map.get(prog, {"status": "UNKNOWN", "reason": "N/A"})
+                            for prog in list(eligibility_map.keys())[:5]:
+                                elig = eligibility_map.get(prog, {"status": "UNKNOWN", "reason": "N/A", "details": []})
                                 is_diploma = "Diploma" in prog or "TVET" in prog or "Qualify for Diploma" in elig['reason']
                                 
                                 status_color_map = {"ELIGIBLE": "#059669", "ASPIRATIONAL": "#d97706", "NOT ELIGIBLE": "#dc2626", "UNKNOWN": "#6b7280"}
@@ -631,15 +1216,53 @@ if 'recommendations' in st.session_state:
                                 unis = uni_mapping.get(prog, ["Consult KUCCPS TVET Portal"] if is_diploma else ["Consult KUCCPS Portal"])
                                 uni_list = ", ".join(unis[:2])
 
-                                eligibility_html = f"""
-                                <div style="background-color: {e_tag_bg}; border-left: 4px solid {e_tag_color}; padding: 12px; border-radius: 8px; margin-bottom: 10px;">
+                                # Main Tag
+                                st.markdown(f"""
+                                <div style="background-color: {e_tag_bg}; border-left: 4px solid {e_tag_color}; padding: 12px; border-radius: 8px; margin-bottom: 2px;">
                                     <div style="font-weight: 700; color: #1e293b; font-size: 14px; margin-bottom: 4px;">{prog}</div>
-                                    <div style="font-size: 12px; font-weight: 600; color: {e_tag_color}; margin-bottom: 6px;">{elig["status"]}</div>
-                                    <div style="font-size: 11px; color: #475569; margin-bottom: 8px;"><i>{elig["reason"]}</i></div>
-                                    <div style="font-size: 11px; color: #64748b;"><b>🏫 Possible Institutions:</b> {uni_list}</div>
+                                    <div style="font-size: 12px; font-weight: 600; color: {e_tag_color}; margin-bottom: 2px;">{elig["status"]}</div>
                                 </div>
-                                """
-                                st.markdown(eligibility_html, unsafe_allow_html=True)
+                                """, unsafe_allow_html=True)
+                                
+                                # Details Expander
+                                with st.expander(f"View Requirements match for {prog[:30]}...", expanded=False):
+                                    st.caption(f"Reason: {elig['reason']}")
+                                    # Competitiveness heuristic
+                                    comp_label = "Moderate"
+                                    try:
+                                        missing_count = 0
+                                        mean_gap = 0
+                                        if elig.get('details'):
+                                            # Compute mean gap and missing subjects
+                                            for d in elig['details']:
+                                                if d.get('criterion') == 'Mean Grade':
+                                                    # Approximate gap by comparing status
+                                                    # If status is MISSING, treat gap as -1 (or worse)
+                                                    mean_gap = -1 if d.get('status') == 'MISSING' else 0
+                                                else:
+                                                    if d.get('status') == 'MISSING':
+                                                        missing_count += 1
+                                        # Map to label
+                                        if mean_gap >= 0 and missing_count == 0:
+                                            comp_label = "Easy"
+                                        elif mean_gap >= -1 and missing_count <= 1:
+                                            comp_label = "Moderate"
+                                        elif mean_gap >= -2 or missing_count <= 2:
+                                            comp_label = "Competitive"
+                                        else:
+                                            comp_label = "Highly Competitive"
+                                    except Exception:
+                                        comp_label = "Moderate"
+                                    st.caption(f"Competitiveness: {comp_label}")
+
+                                    if elig.get('details'):
+                                        details_df = pd.DataFrame(elig['details'])
+                                        # Rename columns for display
+                                        details_df.columns = ["Requirement", "Required Min", "Your Grade", "Status"]
+                                        st.dataframe(details_df, width='stretch', hide_index=True)
+                                    st.caption(f"🏫 Institutions: {uni_list}")
+                                    
+                                st.markdown('<div style="margin-bottom: 10px;"></div>', unsafe_allow_html=True)
 
                             if any(elig['status'] == "ASPIRATIONAL" for elig in eligibility_map.values()):
                                 st.info("💡 **Pro Tip**: For 'Aspirational' paths, consider a Diploma or Certificate as a strategic bridge to a Degree.", icon="ℹ️")
@@ -687,8 +1310,42 @@ if 'recommendations' in st.session_state:
                                         """, unsafe_allow_html=True)
 
                             st.caption(f"Showing top {len(jobs)} live matches.")
+
+                            # Top employers (based on all jobs for this department)
+                            try:
+                                df_jobs = getattr(recommender, 'jobs_df', None)
+                                if df_jobs is not None and 'DeptNorm' in df_jobs.columns and 'Company' in df_jobs.columns:
+                                    dept_norm = rec['dept'] if rec['dept'] != 'IT' else 'Information Technology'
+                                    df_d = df_jobs[df_jobs['DeptNorm'] == dept_norm]
+                                    top_companies = df_d['Company'].dropna().value_counts().head(5)
+                                    if not top_companies.empty:
+                                        st.markdown("##### Top employers")
+                                        for comp, cnt in top_companies.items():
+                                            st.markdown(f"- {comp} ({cnt})")
+
+                                    # Regional demand distribution (if location available)
+                                    if 'Location' in df_d.columns:
+                                        loc_series = df_d['Location'].dropna()
+                                        if not loc_series.empty:
+                                            loc_series = loc_series.astype(str).str.strip()
+                                            loc_series = loc_series[(loc_series != '') & (loc_series.str.lower() != 'unclear')]
+                                            if not loc_series.empty:
+                                                loc_counts = loc_series.value_counts().head(7)
+                                                if not loc_counts.empty:
+                                                    st.markdown("##### Regional demand (top locations)")
+                                                    import plotly.express as px
+                                                    loc_df = loc_counts.reset_index()
+                                                    loc_df.columns = ['Location', 'Jobs']
+                                                    fig_loc = px.bar(loc_df, x='Location', y='Jobs', title='', text='Jobs')
+                                                    fig_loc.update_layout(yaxis_title=None, xaxis_title=None, height=300, margin=dict(t=10, b=10, l=10, r=10))
+                                                    st.plotly_chart(fig_loc, width='stretch')
+                                            else:
+                                                st.info("Location data is insufficient for regional demand analysis.")
+                                
+                            except Exception:
+                                pass
                         else:
-                            st.info(f"🔎 Analysing emerging roles in {rec['dept']}...")
+                            st.warning("No jobs available currently. Check later.")
                         
                         st.markdown("</div>", unsafe_allow_html=True)
                         st.markdown("---")
@@ -726,7 +1383,8 @@ if 'recommendations' in st.session_state:
         # Add Quadrant Backgrounds or Annotations could be cool but let's stick to clean layout first
         fig_scatter.update_traces(textposition='top center', marker=dict(line=dict(width=2, color='DarkSlateGrey')))
         fig_scatter.update_layout(xaxis=dict(range=[0, 1.1]), yaxis=dict(range=[0, 1.1]))
-        st.plotly_chart(fig_scatter, width='stretch')
+        with st.expander("Show Opportunity Matrix", expanded=False):
+            st.plotly_chart(fig_scatter, width='stretch')
         
         # Deep Dive Section
         st.markdown("#### 2. Specialized Analysis")
@@ -743,7 +1401,8 @@ if 'recommendations' in st.session_state:
                 title=""
             )
             fig_vol.update_layout(yaxis_title=None, xaxis_title="Relative Demand Score")
-            st.plotly_chart(fig_vol, width='stretch')
+            with st.expander("Show Market Volume Chart", expanded=False):
+                st.plotly_chart(fig_vol, width='stretch')
             
             with st.expander("💡 Understanding Market Volume"):
                  st.info("Top bars represent 'Seller's Markets' (easier to find jobs). Bottom bars represent Niche Markets (heavier competition).")
@@ -768,7 +1427,8 @@ if 'recommendations' in st.session_state:
                 height=400,
                 margin=dict(t=20, b=20, l=40, r=40)
             )
-            st.plotly_chart(fig_radar, width='stretch')
+            with st.expander("Show Multi-Dimensional Fit", expanded=False):
+                st.plotly_chart(fig_radar, width='stretch')
             st.caption("How your top choices compare across the three core dimensions.")
 
         # Why We Do This
@@ -784,7 +1444,56 @@ if 'recommendations' in st.session_state:
         </div>
         """, unsafe_allow_html=True)
 
+        # Salary Bands & ROI Calculator
+        st.markdown("#### 3. Salary Bands & ROI Calculator")
+        if recommendations:
+            target_dept = recommendations[0]['dept']
+            bands = get_salary_band(target_dept)
+            entry_lo, entry_hi = bands['entry']
+            mid_lo, mid_hi = bands['mid']
+            st.info(f"Indicative monthly salary bands for {target_dept}: Entry {entry_lo:,}–{entry_hi:,} KES; Mid {mid_lo:,}–{mid_hi:,} KES. Estimates only; verify with current market data.")
+            c_roi1, c_roi2, c_roi3, c_roi4 = st.columns(4)
+            with c_roi1:
+                tuition_cost = st.number_input("Tuition estimate (KES)", min_value=0, max_value=5000000, value=600000, step=50000)
+            with c_roi2:
+                study_years = st.number_input("Study duration (years)", min_value=1.0, max_value=8.0, value=4.0, step=0.5)
+            # Default starting salary as midpoint of entry band
+            default_start = int((entry_lo + entry_hi) / 2)
+            with c_roi3:
+                start_salary = st.number_input("Expected starting salary (KES/month)", min_value=0, max_value=1000000, value=default_start, step=5000)
+            with c_roi4:
+                monthly_alloc = st.number_input("Monthly allocation to recover tuition (KES)", min_value=0, max_value=500000, value=20000, step=1000)
+            if monthly_alloc > 0:
+                months = int(tuition_cost / monthly_alloc) if monthly_alloc else 0
+                st.success(f"Break-even in approximately {months} months (~{months/12:.1f} years).")
+            else:
+                st.warning("Set a positive monthly allocation to compute ROI.")
+
     with tabs[2]:
+        # Skills readiness and micro-certifications (for top 1–3)
+        st.markdown("### Skills Readiness & Micro-Certifications")
+        top_for_skills = recommendations[:1]
+        for rec in top_for_skills:
+            dept = rec['dept']
+            owned_key = f"skills_owned_{dept}"
+            if owned_key not in st.session_state:
+                st.session_state[owned_key] = []
+            st.markdown(f"**{dept}** — mark skills you already have:")
+            cols = st.columns(3)
+            for i, s in enumerate(rec.get('skills', [])[:9]):
+                with cols[i % 3]:
+                    checked = s in st.session_state[owned_key]
+                    val = st.checkbox(s, value=checked, key=f"own_{dept}_{i}")
+                    if val and s not in st.session_state[owned_key]:
+                        st.session_state[owned_key].append(s)
+                    if (not val) and s in st.session_state[owned_key]:
+                        st.session_state[owned_key].remove(s)
+            gaps = [s for s in rec.get('skills', [])[:9] if s not in st.session_state[owned_key]]
+            if gaps:
+                st.caption("Gap skills to prioritize:")
+                st.markdown("".join([f"- {g}\n" for g in gaps]))
+            sugg = MICROCERTS.get(dept, MICROCERTS.get("Business"))
+            st.info("Suggested micro-certifications: " + ", ".join(sugg))
         st.markdown('<div class="glass-card"><h3 style="margin-top:0;">🛠️ Competency Roadmap</h3><p style="color: var(--secondary);">To move from "Student" to "Market Leader", you must layer these three skill sets. This is your blueprint for the next 4 years.</p></div>', unsafe_allow_html=True)
         
         for idx, rec in enumerate(recommendations[:3]):
@@ -895,6 +1604,23 @@ if 'recommendations' in st.session_state:
         else:
             st.warning("Baseline benchmarking data is utilizing cached priors. Please sync market data for fresh comparison.")
 
+        # Baseline overlap summary
+        try:
+            bl0 = recommendations[0].get('baselines', {})
+            io = set(bl0.get('interest_only', []) or [])
+            mo = set(bl0.get('market_only', []) or [])
+            hy = set(bl0.get('hybrid', []) or [])
+            inter_io_mo = list(io.intersection(mo))
+            inter_io_hy = list(io.intersection(hy))
+            inter_mo_hy = list(mo.intersection(hy))
+            st.markdown("#### Baseline overlap")
+            st.caption("Programs appearing across multiple strategies (indicative of robust matches):")
+            st.markdown(f"- Interest ∩ Market: {', '.join(inter_io_mo) if inter_io_mo else 'None'}")
+            st.markdown(f"- Interest ∩ Hybrid: {', '.join(inter_io_hy) if inter_io_hy else 'None'}")
+            st.markdown(f"- Market ∩ Hybrid: {', '.join(inter_mo_hy) if inter_mo_hy else 'None'}")
+        except Exception:
+            pass
+
         st.divider()
         st.markdown("#### 3. Data Integrity & Bias Check")
         
@@ -923,13 +1649,13 @@ if 'recommendations' in st.session_state:
     q1, q2, q3, q4 = st.columns(4)
     b_prompt = None
     with q1:
-        if st.button("💰 Salary?", use_container_width=True): b_prompt = "What is the salary outlook?"
+        if st.button("💰 Salary?", width='stretch'): b_prompt = "What is the salary outlook?"
     with q2:
-        if st.button("🎓 Universities?", use_container_width=True): b_prompt = "Which universities offer this?"
+        if st.button("🎓 Universities?", width='stretch'): b_prompt = "Which universities offer this?"
     with q3:
-        if st.button("🤖 AI Risk?", use_container_width=True): b_prompt = "Will AI replace this job?"
+        if st.button("🤖 AI Risk?", width='stretch'): b_prompt = "Will AI replace this job?"
     with q4:
-        if st.button("🚀 Success Tip?", use_container_width=True): b_prompt = "How can I succeed quickly?"
+        if st.button("🚀 Success Tip?", width='stretch'): b_prompt = "How can I succeed quickly?"
 
     u_input = st.chat_input("Ask your own question...")
     prompt = b_prompt if b_prompt else u_input

@@ -56,19 +56,57 @@ class InterestClassifier:
             # Combine
             score = (bert_weight * b_score) + (tfidf_weight * t_score)
             
-            # CONTEXTUAL DISAMBIGUATION (Heuristics)
-            # 1. Tech vs. Construction Disambiguation for "building"
-            if "build" in processed_text or "building" in processed_text:
-                tech_context = any(w in processed_text for w in ["app", "software", "code", "python", "java", "script", "mobile", "web"])
-                if tech_context and dept == "Information Technology":
-                    score *= 1.2  # Boost IT if "building" is used in a coding context
-                elif tech_context and dept in ["Engineering", "Architecture & Construction"]:
-                    score *= 0.6  # Penalize construction depts if context is clearly tech
+            # CONTEXTUAL DISAMBIGUATION (Enhanced Heuristics)
             
-            # 2. Healthcare vs. Science Disambiguation
+            # 1. Strong Tech Context Detection
+            tech_indicators = ["software", "app", "apps", "mobile", "code", "coding", "program", "programming",
+                             "developer", "development", "web", "website", "algorithm", "python", "java", 
+                             "javascript", "tech", "technology", "computer", "digital", "cyber"]
+            strong_tech_context = sum(1 for w in tech_indicators if w in processed_text) >= 2
+            
+            # 2. Tech vs. Construction Disambiguation for "building"
+            if "build" in processed_text or "building" in processed_text:
+                tech_build_context = any(w in processed_text for w in ["app", "software", "code", "python", "java", "script", "mobile", "web"])
+                if tech_build_context and dept == "Information Technology":
+                    score *= 1.3  # Strong boost for IT
+                elif tech_build_context and dept in ["Engineering", "Architecture & Construction"]:
+                    score *= 0.5  # Strong penalty for construction
+            
+            # 3. Strong Tech Context Penalties for Non-Tech Fields
+            if strong_tech_context:
+                if dept == "Information Technology":
+                    score *= 1.4  # Major boost for IT
+                elif dept == "Data Science & Analytics":
+                    score *= 1.2  # Moderate boost for Data Science
+                elif dept in ["Education", "Marketing & Sales", "Business", "Project Management", 
+                            "Arts & Media", "Agriculture & Environmental", "Human Resources",
+                            "Administration & Support", "Hospitality & Tourism"]:
+                    score *= 0.3  # Strong penalty for clearly non-tech fields
+                elif dept in ["Engineering"]:
+                    score *= 0.8  # Slight penalty (could be software engineering)
+            
+            # 4. Healthcare vs. Science Disambiguation
             if "doctor" in processed_text or "patient" in processed_text:
                 if dept == "Healthcare & Medical":
-                    score *= 1.1
+                    score *= 1.2
+            
+            # 5. Math Context - Distinguish between pure math interest vs tech/data
+            if "math" in processed_text or "mathematics" in processed_text:
+                # If math is mentioned WITH tech/coding context, boost tech fields
+                if strong_tech_context:
+                    if dept in ["Information Technology", "Data Science & Analytics"]:
+                        score *= 1.1  # Math + Tech = Good for IT/Data Science
+                    elif dept == "Education":
+                        score *= 0.4  # Penalize Education when math is in tech context
+                # If math is mentioned alone (no tech context), boost Data Science
+                elif dept == "Data Science & Analytics":
+                    score *= 1.15
+            
+            # 6. Business/Commerce Context
+            business_indicators = ["business", "commerce", "trade", "entrepreneur", "startup", "company", "sell"]
+            if any(w in processed_text for w in business_indicators) and not strong_tech_context:
+                if dept in ["Business", "Finance & Accounting", "Marketing & Sales"]:
+                    score *= 1.2
 
             final_scores[dept] = score
 

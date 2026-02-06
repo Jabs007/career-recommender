@@ -1,5 +1,5 @@
 from fpdf import FPDF
-from fpdf.enums import XPos, YPos
+import datetime
 
 def generate_pdf_report(recommendations):
     """Generates a PDF report of the career recommendations using FPDF."""
@@ -7,91 +7,122 @@ def generate_pdf_report(recommendations):
     pdf.set_margins(15, 15, 15)  # Set reasonable margins
     pdf.add_page()
 
-    # Title
-    pdf.set_font("Arial", "B", 16)
-    pdf.cell(0, 10, "Your Personalized Career Success Plan", 0, 1, "C")
-    pdf.ln(10)
-
-    # Introduction
-    pdf.set_font("Arial", "", 12)
-    pdf.multi_cell(
-        0,
-        6,
-        "This report provides a comprehensive analysis of your career prospects based on your interests and academic background. "
-        "It includes tailored recommendations, strategic rationale, and actionable steps to guide you toward a successful future."
-    )
-    pdf.ln(10)
-
     def clean_text(text):
-        """Sanitize text to avoid FPDF errors with long words."""
+        """Sanitize text for FPDF compatibility."""
         if not text:
             return ""
-        # Ensure text is string
-        text = str(text)
-        # Break very long words (e.g. > 50 chars) by inserting spaces
+        # Ensure text is string and handle potential encoding issues
+        try:
+            text = str(text).encode('latin-1', 'replace').decode('latin-1')
+        except Exception:
+            text = str(text)
+            
+        # Break extremely long words
         words = text.split(' ')
         cleaned_words = []
         for word in words:
-            if len(word) > 50:
-                # Chunk it
-                chunks = [word[i:i+50] for i in range(0, len(word), 50)]
+            if len(word) > 40:
+                chunks = [word[i:i+40] for i in range(0, len(word), 40)]
                 cleaned_words.append(" ".join(chunks))
             else:
                 cleaned_words.append(word)
         return " ".join(cleaned_words)
 
+    # Title Header
+    pdf.set_fill_color(30, 58, 138)  # Deep Blue
+    pdf.set_text_color(255, 255, 255)
+    pdf.set_font("Arial", "B", 20)
+    pdf.cell(0, 20, "Career Success Roadmap", 0, 1, "C", True)
+    pdf.ln(5)
+
+    # Introduction
+    pdf.set_text_color(30, 41, 59)
+    pdf.set_font("Arial", "", 11)
+    pdf.multi_cell(0, 6, "This personalized report analyzes your interest profile and academic results against the current Kenyan job market and KUCCPS requirements.")
+    pdf.ln(8)
+
     # Process each recommendation
-    for rec in recommendations:
+    for idx, rec in enumerate(recommendations[:5]):
+        # Recommendation Header
+        pdf.set_fill_color(241, 245, 249)
+        pdf.set_text_color(30, 58, 138)
         pdf.set_font("Arial", "B", 14)
-        pdf.cell(0, 10, f"Top Recommendation: {clean_text(rec['dept'])}", 0, 1)
+        pdf.cell(0, 12, f" {idx+1}. {clean_text(rec['dept'])}", ln=True, fill=True)
+        pdf.ln(4)
 
-        pdf.set_font("Arial", "B", 12)
-        pdf.cell(0, 8, "Strategic Rationale", 0, 1)
-        pdf.set_font("Arial", "", 11)
-        pdf.set_x(15)
-        pdf.multi_cell(180, 6, clean_text(rec['comprehensive_rationale']))
-        pdf.ln(5)
+        # Basic Stats
+        pdf.set_text_color(71, 85, 105)
+        pdf.set_font("Arial", "B", 10)
+        pdf.cell(60, 8, f"Match Score: {int(rec['final_score']*100)}%")
+        pdf.cell(60, 8, f"Market Demand: {rec.get('job_count', 'N/A')} active roles")
+        pdf.cell(60, 8, f"Status: {rec.get('dept_status', 'UNKNOWN')}")
+        pdf.ln(10)
 
-        # Eligibility
+        # Rationale
+        pdf.set_text_color(30, 41, 59)
+        pdf.set_font("Arial", "B", 11)
+        pdf.cell(0, 8, "Strategic Rationale", ln=True)
+        pdf.set_font("Arial", "", 10)
+        pdf.multi_cell(0, 5, clean_text(rec.get('comprehensive_rationale', 'No rationale provided.')))
+        pdf.ln(4)
+
+        # Eligibility Table
         if 'eligibility' in rec and rec['eligibility']:
-            pdf.set_font("Arial", "B", 12)
-            pdf.cell(0, 8, "Eligibility Status:", 0, 1)
-            pdf.set_font("Arial", "", 11)
-            for course, details in rec['eligibility'].items():
-                status = details.get('status', 'N/A')
-                reason = details.get('reason', 'No reason provided')
-                line_text = f"- {course}: {status} ({reason})"
+            pdf.set_font("Arial", "B", 11)
+            pdf.cell(0, 8, "Academic Eligibility Breakdown:", ln=True)
+            
+            for course, elig_data in rec['eligibility'].items():
+                status = elig_data.get('status', 'N/A')
                 
-                # Attempt to print; if it fails, try printing a simplified version
-                try:
-                    pdf.set_x(15)
-                    pdf.multi_cell(180, 6, clean_text(line_text))
-                except Exception:
-                    # Fallback: Truncate or simplify
+                pdf.set_fill_color(248, 250, 252)
+                pdf.set_font("Arial", "B", 10)
+                pdf.cell(0, 8, f"  > {clean_text(course)}: {status}", ln=True, fill=True)
+                
+                # Subject Details Table
+                if elig_data.get('details'):
+                    pdf.set_font("Arial", "B", 8)
+                    pdf.set_fill_color(226, 232, 240)
+                    pdf.set_x(20)
+                    pdf.cell(60, 6, "Requirement", 1, 0, "C", True)
+                    pdf.cell(25, 6, "Required", 1, 0, "C", True)
+                    pdf.cell(25, 6, "Your Grade", 1, 0, "C", True)
+                    pdf.cell(25, 6, "Status", 1, 1, "C", True)
+                    
+                    pdf.set_font("Arial", "", 8)
+                    for detail in elig_data['details']:
+                        pdf.set_x(20)
+                        pdf.cell(60, 5, clean_text(detail['criterion']), 1)
+                        pdf.cell(25, 5, detail['required'], 1, 0, "C")
+                        pdf.cell(25, 5, detail['actual'], 1, 0, "C")
+                        pdf.cell(25, 5, detail['status'], 1, 1, "C")
+                pdf.ln(2)
+
+        # Universities
+        if 'university_mapping' in rec and rec['university_mapping']:
+            pdf.set_font("Arial", "B", 11)
+            pdf.cell(0, 8, "Where to Study:", ln=True)
+            pdf.set_font("Arial", "", 9)
+            for course, unis in rec['university_mapping'].items():
+                if unis:
                     try:
-                        short_text = f"- {course}: {status}"
-                        pdf.set_x(15)
-                        pdf.multi_cell(180, 6, clean_text(short_text))
+                        # Defensive rendering: Ensure X is at start and use a small width buffer
+                        pdf.set_x(15) 
+                        u_text = clean_text(f"- {course}: {', '.join(unis[:3])}")
+                        pdf.multi_cell(0, 5, u_text)
                     except Exception:
                         pdf.set_x(15)
-                        pdf.multi_cell(180, 6, "Error printing course details.")
-
+                        pdf.cell(0, 5, f"- {clean_text(course)}: [University data omitted due to layout constraints]", ln=True)
             pdf.ln(5)
 
-        # University Mapping
-        if 'university_mapping' in rec and rec['university_mapping']:
-            pdf.set_font("Arial", "B", 12)
-            pdf.cell(0, 8, "Potential Universities:", 0, 1)
-            pdf.set_font("Arial", "", 11)
-            for course, universities in rec['university_mapping'].items():
-                uni_list = ", ".join(universities[:3])  # Limit to first 3 universities to avoid overflow
-                line_text = f"- {course}: {uni_list}"
-                try:
-                    pdf.set_x(15)
-                    pdf.multi_cell(180, 6, clean_text(line_text))
-                except Exception:
-                    pdf.set_x(15)
-                    pdf.multi_cell(180, 6, f"- {course}: [List truncated]")
-            pdf.ln(10)
+        # Page break if near bottom
+        if pdf.get_y() > 230:
+            pdf.add_page()
+
+    # Footer
+    pdf.set_y(-25)
+    pdf.set_font("Arial", "I", 8)
+    pdf.set_text_color(148, 163, 184)
+    pdf.cell(0, 10, f"Generated by AI Career Recommender on {datetime.datetime.now().strftime('%Y-%m-%d %H:%M')}", 0, 0, "C")
+    pdf.cell(0, 10, f"Page {pdf.page_no()}", 0, 0, "R")
 
     return bytes(pdf.output(dest="S"))
